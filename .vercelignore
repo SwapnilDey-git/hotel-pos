@@ -1,0 +1,9 @@
+# Never upload local builds, installers or secrets to Vercel
+node_modules/
+dist/
+out/
+release/
+coverage/
+.env
+.env.*
+!web/.env.example
