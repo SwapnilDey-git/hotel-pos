@@ -45,6 +45,11 @@ export function useApp(): AppContextValue {
   return ctx;
 }
 
+/** True on the website, where the data lives online and there is no Excel file. */
+export function isWeb(): boolean {
+  return window.kinley.platform === 'web';
+}
+
 export function stamp(): string {
   return localStamp(new Date());
 }
@@ -72,6 +77,8 @@ export function AppProvider({ initial, children }: { initial: Snapshot; children
       }),
     [],
   );
+  // Changes from the other side (website ↔ hotel PC) arrive here.
+  useEffect(() => window.kinley.onData((next) => setSnap(next)), []);
 
   const notify = useCallback((message: string) => {
     setToast(message);

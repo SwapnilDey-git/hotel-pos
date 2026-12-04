@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowLeft, Ban, FileDown, Printer } from 'lucide-react';
-import { stamp, useApp } from '../lib/app';
+import { isWeb, stamp, useApp } from '../lib/app';
 import { billEarlierPayments } from '@shared/selectors';
 import { BillSheet } from '../components/BillSheet';
 import { Dialog, Field, FormError } from '../components/ui';
@@ -89,7 +89,8 @@ export function BillView({ number, fresh = false }: { number: string; fresh?: bo
   }
 
   // The first view right after issuing is the original; every later view is a duplicate.
-  const duplicate = !fresh;
+  // The owner asked for no DUPLICATE mark on the website.
+  const duplicate = !fresh && !isWeb();
   const isLatestForStay =
     bill.kind === 'room' &&
     data.stays.some((s) => s.id === bill.stayId && s.billNo === bill.number);
@@ -105,7 +106,7 @@ export function BillView({ number, fresh = false }: { number: string; fresh?: bo
     setError('');
     const name = `${bill.number}${bill.guestName ? ` ${bill.guestName}` : ''}${duplicate ? ' (duplicate)' : ''}.pdf`;
     const r = await window.kinley.savePdf(name.replace(/[\\/:*?"<>|]/g, ''));
-    if (r.ok && r.path) notify('PDF saved');
+    if (r.ok && (r.path || isWeb())) notify(isWeb() ? 'PDF downloaded' : 'PDF saved');
     else if (!r.ok) setError(r.error ?? 'Could not save the PDF.');
   };
 
@@ -132,7 +133,9 @@ export function BillView({ number, fresh = false }: { number: string; fresh?: bo
               ? 'Issued. Print it for the guest.'
               : bill.status === 'cancelled'
                 ? 'This bill was cancelled.'
-                : 'Reprints are marked DUPLICATE.'}
+                : duplicate
+                  ? 'Reprints are marked DUPLICATE.'
+                  : 'Print it or download the PDF.'}
           </p>
         </div>
         <div className="actions">
@@ -164,7 +167,7 @@ export function BillView({ number, fresh = false }: { number: string; fresh?: bo
             </button>
           )}
           <button type="button" className="btn" onClick={() => void pdf()}>
-            <FileDown size={20} aria-hidden="true" /> Save PDF
+            <FileDown size={20} aria-hidden="true" /> {isWeb() ? 'Download PDF' : 'Save PDF'}
           </button>
           <button
             type="button"

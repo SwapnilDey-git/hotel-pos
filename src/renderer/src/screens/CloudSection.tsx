@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CloudUpload, Unplug } from 'lucide-react';
+import { RefreshCw, Unplug } from 'lucide-react';
 import type { CloudStatus } from '@shared/cloud';
 import { formatStamp } from '@shared/dates';
 import { useApp } from '../lib/app';
@@ -7,7 +7,7 @@ import { Field, FormError } from '../components/ui';
 
 const LABEL: Record<CloudStatus['state'], { text: string; tone: string }> = {
   off: { text: 'Off', tone: '' },
-  syncing: { text: 'Copying…', tone: 'booked' },
+  syncing: { text: 'Sending…', tone: 'booked' },
   synced: { text: 'Up to date', tone: 'ok' },
   waiting: { text: 'Waiting for internet', tone: 'due' },
   error: { text: 'Needs attention', tone: 'danger' },
@@ -27,7 +27,7 @@ function useCloudStatus(): CloudStatus | null {
   return status;
 }
 
-/** Settings → Online copy of bills: connect the owner's Supabase project, see sync state. */
+/** Settings → Share with the website: connect the owner's Supabase project, see sync state. */
 export function CloudSection() {
   const { notify } = useApp();
   const status = useCloudStatus();
@@ -45,14 +45,14 @@ export function CloudSection() {
     setBusy(false);
     if (!r.ok) return setError(r.error);
     setPassword('');
-    notify('Online copy connected. Bills are being copied.');
+    notify('Connected. This PC and the website now share the same data.');
   };
 
   const disconnect = async () => {
     setBusy(true);
     await window.kinley.cloudDisconnect();
     setBusy(false);
-    notify('Online copy turned off. Bills already online stay there.');
+    notify('Sharing turned off. This PC keeps its data.');
   };
 
   const syncNow = async () => {
@@ -64,7 +64,7 @@ export function CloudSection() {
   if (!status)
     return (
       <section className="panel" aria-labelledby="cl-h" aria-busy="true">
-        <h2 id="cl-h">Online copy of bills</h2>
+        <h2 id="cl-h">Share with the website</h2>
         <p className="muted">Loading…</p>
       </section>
     );
@@ -75,16 +75,23 @@ export function CloudSection() {
   return (
     <section className="panel" aria-labelledby="cl-h">
       <div className="section-title">
-        <h2 id="cl-h">Online copy of bills</h2>
+        <h2 id="cl-h">Share with the website</h2>
         <span className={`tag ${label.tone}`} role="status">
           {label.text}
         </span>
       </div>
       <p className="muted">
-        Optional. Copies every bill to your own Supabase project so you can see bills from your
-        phone. Billing never waits for the internet: the Excel file here stays the main copy. Guest
-        phone numbers and ID numbers are never sent.
+        Optional. Shares rooms, guests, food and bills with the website, both ways, so you can also
+        bill from a phone. This PC never waits for the internet: changes are sent when it is there.
+        Bills made here are numbered KH-…, bills made on the website KHW-…. Guest ID numbers stay on
+        this PC.
       </p>
+      {!on && (
+        <p className="small muted">
+          If the website already has data, this PC takes it over when you connect, after saving a
+          copy of its own file in the backups folder.
+        </p>
+      )}
 
       {on ? (
         <>
@@ -95,11 +102,11 @@ export function CloudSection() {
             </dd>
             <dt>Signed in as</dt>
             <dd>{status.email}</dd>
-            <dt>Not copied yet</dt>
+            <dt>Not sent yet</dt>
             <dd>
-              {status.pending} bill{status.pending === 1 ? '' : 's'}
+              {status.pending} change{status.pending === 1 ? '' : 's'}
             </dd>
-            <dt>Last copied</dt>
+            <dt>Last in touch</dt>
             <dd>{status.lastSyncedAt ? formatStamp(status.lastSyncedAt) : 'Not yet'}</dd>
           </dl>
           {status.state === 'error' ? (
@@ -114,7 +121,7 @@ export function CloudSection() {
               disabled={busy || status.state === 'syncing'}
               onClick={() => void syncNow()}
             >
-              <CloudUpload size={20} aria-hidden="true" /> Copy now
+              <RefreshCw size={20} aria-hidden="true" /> Update now
             </button>
             <button
               type="button"

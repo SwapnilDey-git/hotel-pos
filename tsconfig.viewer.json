@@ -1,5 +1,9 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "jsx": "react-jsx", "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": [] },
-  "include": ["web/src/**/*", "src/shared/**/*", "src/renderer/src/components/BillSheet.tsx"]
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": ["web/src/**/*", "src/shared/**/*", "src/renderer/src/**/*", "src/preload/api.d.ts"]
 }

@@ -9,7 +9,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { formatStamp } from '@shared/dates';
-import { useApp, type Route } from '../lib/app';
+import { isWeb, useApp, type Route } from '../lib/app';
 
 const NAV: {
   name: Route['name'];
@@ -31,6 +31,13 @@ const NAV: {
 function SaveChip() {
   const { snap } = useApp();
   const s = snap.save;
+  if (s.status === 'error' && isWeb()) {
+    return (
+      <span className="save-chip error">
+        <CloudOff size={18} aria-hidden="true" /> Offline
+      </span>
+    );
+  }
   if (s.status === 'locked' || s.status === 'error') {
     return (
       <span className={`save-chip ${s.status}`}>
@@ -103,6 +110,10 @@ export function SaveBanner() {
             {s.pending} change{s.pending === 1 ? ' is' : 's are'} waiting. Nothing is lost: you can
             keep working, and the changes are saved when the file is closed.
           </>
+        ) : s.status === 'error' && isWeb() ? (
+          <>
+            <b>Not connected.</b> {s.message}
+          </>
         ) : s.status === 'error' ? (
           <>
             <b>Could not save.</b> {s.message} {s.pending} change{s.pending === 1 ? ' is' : 's are'}{' '}
@@ -112,8 +123,8 @@ export function SaveBanner() {
         {s.dropped.length > 0 && (
           <>
             {' '}
-            <b>Some changes could not be applied</b> because the file was edited in Excel at the
-            same time: {s.dropped.join('; ')}. Please enter them again.
+            <b>Some changes could not be kept:</b> {s.dropped.join('; ')}. Please check them and
+            enter them again if needed.
           </>
         )}
       </p>

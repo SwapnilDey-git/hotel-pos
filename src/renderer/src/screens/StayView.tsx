@@ -13,7 +13,7 @@ import { formatDate, formatStamp } from '@shared/dates';
 import { lineAmount, runningSummary } from '@shared/billing';
 import { paiseToInput } from '@shared/money';
 import { PAYMENT_MODE_LABEL, type PaymentMode, type Stay } from '@shared/types';
-import { stamp, useApp } from '../lib/app';
+import { isWeb, stamp, useApp } from '../lib/app';
 import { makePayment, phoneError, readMoney } from '../lib/forms';
 import { Dialog, Field, FormError, inr, ModeChooser, MoneyInput, Stepper } from '../components/ui';
 import { AddFood } from './AddFood';
@@ -69,9 +69,11 @@ function EditDetails({ stay, onClose }: { stay: Stay; onClose: () => void }) {
             <input {...p} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
           )}
         </Field>
-        <Field label="ID proof (optional)">
-          {(p) => <input {...p} value={idProof} onChange={(e) => setIdProof(e.target.value)} />}
-        </Field>
+        {!isWeb() && (
+          <Field label="ID proof (optional)">
+            {(p) => <input {...p} value={idProof} onChange={(e) => setIdProof(e.target.value)} />}
+          </Field>
+        )}
         <div className="field">
           <span className="label">Number of guests</span>
           <Stepper value={guests} onChange={setGuests} label="guests" min={1} max={20} />

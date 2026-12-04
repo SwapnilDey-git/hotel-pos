@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Archive, FolderOpen, Plus, RefreshCw } from 'lucide-react';
+import { Archive, FolderOpen, LogOut, Plus, RefreshCw } from 'lucide-react';
 import { paiseToInput } from '@shared/money';
 import { nextMenuId } from '@shared/seed';
 import { ROOM_TYPES, type MenuItem, type Room, type RoomType } from '@shared/types';
-import { stamp, useApp } from '../lib/app';
+import { isWeb, stamp, useApp } from '../lib/app';
 import { readMoney } from '../lib/forms';
 import { Field, FormError, MoneyInput } from '../components/ui';
 import { CloudSection } from './CloudSection';
@@ -422,6 +422,29 @@ function MenuSettings() {
   );
 }
 
+/** Website only: who is signed in. The data itself lives online, shared with the hotel PC. */
+function AccountSection() {
+  const account = window.kinley.account;
+  return (
+    <section className="panel" aria-labelledby="ac-h">
+      <h2 id="ac-h">Your account</h2>
+      <p>
+        Signed in as <b>{account?.email ?? 'unknown'}</b>. Everything here is shared with the hotel
+        PC: bills made on either side show up on both.
+      </p>
+      <p className="muted">
+        Bills made on the website are numbered with a W (for example KHW-0001), so they never clash
+        with the PC's numbers. Guest ID numbers are kept only on the hotel PC.
+      </p>
+      <div className="row wrap">
+        <button type="button" className="btn" onClick={() => void account?.signOut()}>
+          <LogOut size={20} aria-hidden="true" /> Sign out
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function DataSection() {
   const { snap, setSnap, notify } = useApp();
   const [error, setError] = useState('');
@@ -476,15 +499,25 @@ export function SettingsScreen() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p className="status-line">Prices, rooms, bill header, your data and the online copy.</p>
+          <p className="status-line">
+            {isWeb()
+              ? 'Prices, rooms and the bill header. Changes reach the hotel PC too.'
+              : 'Prices, rooms, bill header, your data and sharing with the website.'}
+          </p>
         </div>
       </div>
       <div className="stack">
         <Rooms />
         <MenuSettings />
         <HotelDetails />
-        <DataSection />
-        <CloudSection />
+        {isWeb() ? (
+          <AccountSection />
+        ) : (
+          <>
+            <DataSection />
+            <CloudSection />
+          </>
+        )}
       </div>
     </>
   );

@@ -32,7 +32,8 @@ export async function downloadBillPdf(source: HTMLElement, fileName: string): Pr
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     const pxPerMm = canvas.width / A4_W_MM;
     const pageHeightPx = Math.floor(A4_H_MM * pxPerMm);
-    const pages = Math.max(1, Math.ceil((canvas.height - 2) / pageHeightPx));
+    // A few millimetres past the page (borders, rounding) is not worth a blank extra page.
+    const pages = Math.max(1, Math.ceil((canvas.height - 6 * pxPerMm) / pageHeightPx));
 
     for (let i = 0; i < pages; i++) {
       const slice = document.createElement('canvas');

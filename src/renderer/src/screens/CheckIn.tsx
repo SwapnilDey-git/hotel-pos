@@ -4,7 +4,7 @@ import { addDays, daysBetween, formatDate } from '@shared/dates';
 import { newId } from '@shared/ids';
 import { paiseToInput } from '@shared/money';
 import type { PaymentMode, Stay } from '@shared/types';
-import { stamp, useApp } from '../lib/app';
+import { isWeb, stamp, useApp } from '../lib/app';
 import { makePayment, phoneError, readMoney } from '../lib/forms';
 import { Field, FormError, inr, ModeChooser, MoneyInput, Stepper } from '../components/ui';
 
@@ -168,16 +168,19 @@ export function CheckIn({ room: presetRoom }: { room?: string }) {
                   />
                 )}
               </Field>
-              <Field label="ID proof (optional)" hint="Aadhaar, passport or licence number">
-                {(p) => (
-                  <input
-                    {...p}
-                    value={idProof}
-                    onChange={(e) => setIdProof(e.target.value)}
-                    autoComplete="off"
-                  />
-                )}
-              </Field>
+              {/* ID numbers are kept only on the hotel PC, never online. */}
+              {!isWeb() && (
+                <Field label="ID proof (optional)" hint="Aadhaar, passport or licence number">
+                  {(p) => (
+                    <input
+                      {...p}
+                      value={idProof}
+                      onChange={(e) => setIdProof(e.target.value)}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+              )}
               <div className="field">
                 <span className="label">Number of guests</span>
                 <Stepper value={guests} onChange={setGuests} label="guests" min={1} max={20} />
