@@ -8,7 +8,8 @@ export type Paise = number;
 export class MoneyError extends Error {}
 
 export function assertPaise(value: number, label = 'Amount'): Paise {
-  if (!Number.isSafeInteger(value)) throw new MoneyError(`${label} must be a whole number of paise`);
+  if (!Number.isSafeInteger(value))
+    throw new MoneyError(`${label} must be a whole number of paise`);
   return value;
 }
 
@@ -72,7 +73,10 @@ function groupIndian(digits: string): string {
 }
 
 /** "₹1,23,456.50". `symbol: false` drops the ₹. */
-export function formatINR(paise: Paise, opts: { symbol?: boolean; decimals?: boolean } = {}): string {
+export function formatINR(
+  paise: Paise,
+  opts: { symbol?: boolean; decimals?: boolean } = {},
+): string {
   const { symbol = true, decimals = true } = opts;
   const negative = paise < 0;
   const abs = Math.abs(paise);

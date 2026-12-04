@@ -73,7 +73,9 @@ export function daySummary(data: AppData, date: ISODate): DaySummary {
     totalPaise: PAYMENT_MODES.reduce((s, m) => s + byMode[m], 0),
     billsIssued: issuedToday.filter((b) => b.status === 'issued').length,
     billsCancelled: issuedToday.filter((b) => b.status === 'cancelled').length,
-    billedPaise: issuedToday.filter((b) => b.status === 'issued').reduce((s, b) => s + b.totalPaise, 0),
+    billedPaise: issuedToday
+      .filter((b) => b.status === 'issued')
+      .reduce((s, b) => s + b.totalPaise, 0),
   };
 }
 
@@ -104,4 +106,21 @@ export function missingPrices(data: AppData): { rooms: Room[]; menuCount: number
     rooms: data.rooms.filter((r) => r.active && r.ratePaise === 0),
     menuCount: data.menu.filter((m) => m.active && m.pricePaise === 0).length,
   };
+}
+
+/**
+ * The advances (and earlier payments) behind a room bill's "Advance paid" figure, for listing
+ * each with its date and mode. Returns [] unless they add up exactly to what the bill recorded,
+ * so the printed list can never disagree with the bill's total.
+ */
+export function billEarlierPayments(data: AppData, bill: Bill): Payment[] {
+  if (bill.kind !== 'room' || bill.advancePaise === 0) return [];
+  const list = data.payments.filter(
+    (p) =>
+      p.stayId === bill.stayId &&
+      !p.voided &&
+      p.billNo !== bill.number &&
+      p.recordedAt <= bill.issuedAt,
+  );
+  return sumPayments(list) === bill.advancePaise ? list : [];
 }

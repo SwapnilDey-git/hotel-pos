@@ -9,7 +9,15 @@ import {
   roundToStep,
   rupeesNumberToPaise,
 } from '@shared/money';
-import { addDays, daysBetween, formatDate, formatStamp, isISODate, localDate, localStamp } from '@shared/dates';
+import {
+  addDays,
+  daysBetween,
+  formatDate,
+  formatStamp,
+  isISODate,
+  localDate,
+  localStamp,
+} from '@shared/dates';
 
 describe('money', () => {
   it('parses what staff type into paise', () => {

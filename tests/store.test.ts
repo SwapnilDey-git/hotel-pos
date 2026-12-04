@@ -48,11 +48,38 @@ function fullData() {
   const s = stay({ guestName: 'Dorje "DJ" Lama, Jr.', notes: 'Late arrival; needs extra blanket' });
   return run(
     pricedData(),
-    { type: 'stay.create', at, stay: s, advance: payment(s.id, 150050, { mode: 'bank', note: 'Ref 77' }) },
-    { type: 'order.add', at, lines: [line(s.id, 'Bread & butter', 2, 4550), line(s.id, 'Tea', 3, 2000)] },
-    { type: 'checkout', at, stayId: s.id, billId: id('B'), checkOut: '2026-12-04', nightsOverride: null, discount: { kind: 'percent', bp: 750 }, payment: payment(s.id, 100, { kind: 'settlement', mode: 'upi' }) },
+    {
+      type: 'stay.create',
+      at,
+      stay: s,
+      advance: payment(s.id, 150050, { mode: 'bank', note: 'Ref 77' }),
+    },
+    {
+      type: 'order.add',
+      at,
+      lines: [line(s.id, 'Bread & butter', 2, 4550), line(s.id, 'Tea', 3, 2000)],
+    },
+    {
+      type: 'checkout',
+      at,
+      stayId: s.id,
+      billId: id('B'),
+      checkOut: '2026-12-04',
+      nightsOverride: null,
+      discount: { kind: 'percent', bp: 750 },
+      payment: payment(s.id, 100, { kind: 'settlement', mode: 'upi' }),
+    },
     { type: 'bill.cancel', at, billNo: 'KH-0001', reason: 'Wrong discount' },
-    { type: 'checkout', at, stayId: s.id, billId: id('B'), checkOut: '2026-12-04', nightsOverride: 2, discount: { kind: 'amount', valuePaise: 1050 }, payment: null },
+    {
+      type: 'checkout',
+      at,
+      stayId: s.id,
+      billId: id('B'),
+      checkOut: '2026-12-04',
+      nightsOverride: 2,
+      discount: { kind: 'amount', valuePaise: 1050 },
+      payment: null,
+    },
     { type: 'settings.update', at, patch: { taxEnabled: true, taxRateBp: 1250 } },
     { type: 'menu.update', at, id: 'M012', patch: { active: false } },
   );
@@ -68,13 +95,23 @@ describe('workbook round-trip', () => {
     expect(back.stays).toEqual(data.stays);
     expect(back.orders).toEqual(data.orders);
     expect(back.payments).toEqual(data.payments);
-    expect(back.bills.map((b) => ({ ...b, id: '' }))).toEqual(data.bills.map((b) => ({ ...b, id: '' })));
+    expect(back.bills.map((b) => ({ ...b, id: '' }))).toEqual(
+      data.bills.map((b) => ({ ...b, id: '' })),
+    );
   });
 
   it('has the sheets and readable headers the owner expects', async () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load((await workbookToBuffer(fullData())) as unknown as ArrayBuffer);
-    expect(wb.worksheets.map((w) => w.name)).toEqual(['Settings', 'Rooms', 'Menu', 'Guests', 'Orders', 'Payments', 'Bills']);
+    expect(wb.worksheets.map((w) => w.name)).toEqual([
+      'Settings',
+      'Rooms',
+      'Menu',
+      'Guests',
+      'Orders',
+      'Payments',
+      'Bills',
+    ]);
     expect(wb.getWorksheet('Menu')?.getRow(1).getCell(3).value).toBe('Price (₹)');
     expect(wb.getWorksheet('Menu')?.getRow(2).getCell(3).value).toBe(10); // ₹10, not 1000 paise
     expect(wb.getWorksheet('Settings')?.getRow(2).getCell(2).value).toBe('Kinley Homestay');
@@ -88,7 +125,8 @@ describe('workbook round-trip', () => {
     // Move "Item ID" from the first column to the last.
     menu.spliceColumns(1, 1);
     menu.getRow(1).getCell(5).value = 'Item ID';
-    for (let r = 2; r <= 13; r++) menu.getRow(r).getCell(5).value = `M${String(r - 1).padStart(3, '0')}`;
+    for (let r = 2; r <= 13; r++)
+      menu.getRow(r).getCell(5).value = `M${String(r - 1).padStart(3, '0')}`;
     sheet(wb, 'Rooms').getRow(2).getCell(3).value = '2,500';
     const back = await bufferToData(Buffer.from(await wb.xlsx.writeBuffer()));
     expect(back.menu.find((m) => m.id === 'M001')?.pricePaise).toBe(12550);
@@ -108,10 +146,25 @@ describe('workbook round-trip', () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load((await workbookToBuffer(pricedData())) as unknown as ArrayBuffer);
     sheet(wb, 'Rooms').getRow(3).getCell(1).value = '101';
-    await expect(bufferToData(Buffer.from(await wb.xlsx.writeBuffer()))).rejects.toThrow('"101" twice');
+    await expect(bufferToData(Buffer.from(await wb.xlsx.writeBuffer()))).rejects.toThrow(
+      '"101" twice',
+    );
     sheet(wb, 'Rooms').spliceColumns(1, 1);
-    await expect(bufferToData(Buffer.from(await wb.xlsx.writeBuffer()))).rejects.toThrow('missing the "Room No" column');
+    await expect(bufferToData(Buffer.from(await wb.xlsx.writeBuffer()))).rejects.toThrow(
+      'missing the "Room No" column',
+    );
     await expect(bufferToData(Buffer.from('not a zip'))).rejects.toBeInstanceOf(WorkbookError);
+  });
+
+  it('refuses to load when a sheet was deleted, instead of treating it as empty', async () => {
+    for (const name of ['Bills', 'Settings']) {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load((await workbookToBuffer(pricedData())) as unknown as ArrayBuffer);
+      wb.removeWorksheet(sheet(wb, name).id);
+      await expect(bufferToData(Buffer.from(await wb.xlsx.writeBuffer()))).rejects.toThrow(
+        `The ${name} sheet is missing`,
+      );
+    }
   });
 });
 
@@ -123,7 +176,9 @@ describe('atomic write', () => {
     expect(await readFile(target, 'utf8')).toBe('new');
     const fs = lockableFs();
     fs.locked = true;
-    await expect(writeAtomic(fs, target, Buffer.from('newer'))).rejects.toMatchObject({ code: 'EBUSY' });
+    await expect(writeAtomic(fs, target, Buffer.from('newer'))).rejects.toMatchObject({
+      code: 'EBUSY',
+    });
     expect(await readFile(target, 'utf8')).toBe('new');
     expect(await readdir(dir)).toEqual([WORKBOOK_NAME]);
   });
@@ -135,7 +190,9 @@ describe('backups', () => {
     const backups = path.join(dir, 'backups');
     expect(await dailyBackup(nodeFs, wbPath, backups, '2026-12-04')).toBeNull(); // nothing to back up yet
     await writeFile(wbPath, 'v1');
-    expect(await dailyBackup(nodeFs, wbPath, backups, '2026-12-04')).toBe(path.join(backups, backupName('2026-12-04')));
+    expect(await dailyBackup(nodeFs, wbPath, backups, '2026-12-04')).toBe(
+      path.join(backups, backupName('2026-12-04')),
+    );
     await writeFile(wbPath, 'v2');
     expect(await dailyBackup(nodeFs, wbPath, backups, '2026-12-04')).toBeNull();
     expect(await readFile(path.join(backups, backupName('2026-12-04')), 'utf8')).toBe('v1');
@@ -150,7 +207,9 @@ describe('backups', () => {
     await writeFile(path.join(backups, 'my-copy.xlsx'), 'mine');
     const removed = await pruneBackups(nodeFs, backups, '2026-12-04');
     expect(removed.sort()).toEqual(drop.map(backupName).sort());
-    expect((await readdir(backups)).sort()).toEqual([...keep.map(backupName), 'my-copy.xlsx'].sort());
+    expect((await readdir(backups)).sort()).toEqual(
+      [...keep.map(backupName), 'my-copy.xlsx'].sort(),
+    );
   });
 });
 
@@ -197,7 +256,9 @@ describe('store', () => {
 
   it('never saves an invalid change', async () => {
     const store = await openPriced();
-    await expect(store.dispatch({ ...checkIn, stay: { ...s, guestName: '' } })).rejects.toThrow('guest name');
+    await expect(store.dispatch({ ...checkIn, stay: { ...s, guestName: '' } })).rejects.toThrow(
+      'guest name',
+    );
     expect(store.snapshot().data.stays).toHaveLength(0);
   });
 
@@ -213,9 +274,16 @@ describe('store', () => {
     expect(snap.data.stays).toHaveLength(1); // the desk keeps working
     expect(states.at(-1)?.status).toBe('locked');
     // More work while locked piles up safely.
-    const more = await store.dispatch({ type: 'order.add', at, lines: [line(s.id, 'Tea', 2, 2000)] });
+    const more = await store.dispatch({
+      type: 'order.add',
+      at,
+      lines: [line(s.id, 'Tea', 2, 2000)],
+    });
     expect(more.save.pending).toBe(2);
-    expect((await readJournal(nodeFs, store.journalPath)).map((o) => o.type)).toEqual(['stay.create', 'order.add']);
+    expect((await readJournal(nodeFs, store.journalPath)).map((o) => o.type)).toEqual([
+      'stay.create',
+      'order.add',
+    ]);
     // Still nothing in the workbook.
     expect((await bufferToData(await readFile(store.workbookPath))).stays).toHaveLength(0);
 
@@ -253,7 +321,12 @@ describe('store', () => {
     fs.locked = true;
     await store.dispatch(checkIn);
     // Owner changes the tea price in Excel and saves (this bypasses our lock simulation).
-    const edited = applyOp(pricedData(), { type: 'menu.update', at, id: 'M011', patch: { pricePaise: 2500 } });
+    const edited = applyOp(pricedData(), {
+      type: 'menu.update',
+      at,
+      id: 'M011',
+      patch: { pricePaise: 2500 },
+    });
     await new Promise((r) => setTimeout(r, 20));
     await writeFile(store.workbookPath, await workbookToBuffer(edited));
     fs.locked = false;
@@ -277,6 +350,8 @@ describe('store', () => {
     const snap = await store.retry(false);
     expect(snap.save.dropped[0]).toContain('Check-in of Pema Sherpa');
     expect(snap.data.stays).toHaveLength(0);
+    // Once seen, the next successful retry clears the list.
+    expect((await store.retry(false)).save.dropped).toEqual([]);
   });
 
   it('refuses to overwrite a workbook it could not read', async () => {
@@ -290,7 +365,10 @@ describe('store', () => {
   });
 
   it('reports other save errors plainly and exports a copy', async () => {
-    const fs: Fs = { ...nodeFs, rename: () => Promise.reject(Object.assign(new Error('disk full'), { code: 'ENOSPC' })) };
+    const fs: Fs = {
+      ...nodeFs,
+      rename: () => Promise.reject(Object.assign(new Error('disk full'), { code: 'ENOSPC' })),
+    };
     await writeFile(path.join(dir, WORKBOOK_NAME), await workbookToBuffer(pricedData()));
     const store = new Store({ dir, fs });
     await store.open();
@@ -304,8 +382,12 @@ describe('store', () => {
   });
 
   it('describes ops for people', () => {
-    expect(describeOp({ type: 'order.add', at, lines: [line('x', 'Tea', 2, 1)] })).toBe('Food added (2 × Tea)');
-    expect(describeOp({ type: 'bill.cancel', at, billNo: 'KH-0001', reason: '' })).toContain('KH-0001');
+    expect(describeOp({ type: 'order.add', at, lines: [line('x', 'Tea', 2, 1)] })).toBe(
+      'Food added (2 × Tea)',
+    );
+    expect(describeOp({ type: 'bill.cancel', at, billNo: 'KH-0001', reason: '' })).toContain(
+      'KH-0001',
+    );
     expect(describeOp({ type: 'payment.add', at, payment: payment('x', 5000) })).toContain('₹50');
     expect(isLockError(Object.assign(new Error(), { code: 'EPERM' }))).toBe(true);
     expect(isLockError(new Error())).toBe(false);

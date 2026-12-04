@@ -45,7 +45,9 @@ describe('discount', () => {
     expect(discountAmount(100000, null)).toBe(0);
   });
   it('cannot exceed the subtotal or be negative', () => {
-    expect(() => discountAmount(1000, { kind: 'amount', valuePaise: 1001 })).toThrow('more than the subtotal');
+    expect(() => discountAmount(1000, { kind: 'amount', valuePaise: 1001 })).toThrow(
+      'more than the subtotal',
+    );
     expect(() => discountAmount(1000, { kind: 'amount', valuePaise: -1 })).toThrow('negative');
     expect(() => discountAmount(1000, { kind: 'percent', bp: 10001 })).toThrow();
     expect(() => discountAmount(1000, { kind: 'amount', valuePaise: 1.5 })).toThrow();
@@ -57,7 +59,15 @@ describe('totals', () => {
   const lines = toBillLines([line(s.id, 'Tea', 4, 2000), line(s.id, 'Veg thali', 2, 15000)]);
 
   it('adds room charges and food', () => {
-    const t = computeTotals({ nights: 3, ratePaise: 200000, lines, discount: null, settings: noTax, paidBeforePaise: 0, paidNowPaise: 0 });
+    const t = computeTotals({
+      nights: 3,
+      ratePaise: 200000,
+      lines,
+      discount: null,
+      settings: noTax,
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(t.roomChargesPaise).toBe(600000);
     expect(t.foodTotalPaise).toBe(38000);
     expect(t.subtotalPaise).toBe(638000);
@@ -66,17 +76,41 @@ describe('totals', () => {
   });
 
   it('deducts advances and the final payment', () => {
-    const t = computeTotals({ nights: 3, ratePaise: 200000, lines, discount: null, settings: noTax, paidBeforePaise: 300000, paidNowPaise: 338000 });
+    const t = computeTotals({
+      nights: 3,
+      ratePaise: 200000,
+      lines,
+      discount: null,
+      settings: noTax,
+      paidBeforePaise: 300000,
+      paidNowPaise: 338000,
+    });
     expect(t.balancePaise).toBe(0);
   });
 
   it('shows a refund due as a negative balance', () => {
-    const t = computeTotals({ nights: 1, ratePaise: 200000, lines: [], discount: null, settings: noTax, paidBeforePaise: 500000, paidNowPaise: 0 });
+    const t = computeTotals({
+      nights: 1,
+      ratePaise: 200000,
+      lines: [],
+      discount: null,
+      settings: noTax,
+      paidBeforePaise: 500000,
+      paidNowPaise: 0,
+    });
     expect(t.balancePaise).toBe(-300000);
   });
 
   it('applies the discount before rounding to the rupee', () => {
-    const t = computeTotals({ nights: 1, ratePaise: 199999, lines: [], discount: { kind: 'percent', bp: 1000 }, settings: noTax, paidBeforePaise: 0, paidNowPaise: 0 });
+    const t = computeTotals({
+      nights: 1,
+      ratePaise: 199999,
+      lines: [],
+      discount: { kind: 'percent', bp: 1000 },
+      settings: noTax,
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(t.discountPaise).toBe(20000); // 19999.9 → 20000
     expect(t.totalPaise).toBe(180000); // 179999 → 180000
     expect(t.roundOffPaise).toBe(1);
@@ -84,20 +118,52 @@ describe('totals', () => {
 
   it('rounds down too, and can be switched off', () => {
     const lines2 = toBillLines([line(s.id, 'Odd', 1, 10049)]);
-    const on = computeTotals({ nights: 0, ratePaise: 0, lines: lines2, discount: null, settings: noTax, paidBeforePaise: 0, paidNowPaise: 0 });
+    const on = computeTotals({
+      nights: 0,
+      ratePaise: 0,
+      lines: lines2,
+      discount: null,
+      settings: noTax,
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(on.totalPaise).toBe(10000);
     expect(on.roundOffPaise).toBe(-49);
-    const off = computeTotals({ nights: 0, ratePaise: 0, lines: lines2, discount: null, settings: { ...noTax, roundToRupee: false }, paidBeforePaise: 0, paidNowPaise: 0 });
+    const off = computeTotals({
+      nights: 0,
+      ratePaise: 0,
+      lines: lines2,
+      discount: null,
+      settings: { ...noTax, roundToRupee: false },
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(off.totalPaise).toBe(10049);
     expect(off.roundOffPaise).toBe(0);
   });
 
   it('charges tax only when enabled, on the discounted amount', () => {
     const settings = { taxEnabled: true, taxRateBp: 1200, roundToRupee: false };
-    const t = computeTotals({ nights: 1, ratePaise: 100000, lines: [], discount: { kind: 'amount', valuePaise: 10000 }, settings, paidBeforePaise: 0, paidNowPaise: 0 });
+    const t = computeTotals({
+      nights: 1,
+      ratePaise: 100000,
+      lines: [],
+      discount: { kind: 'amount', valuePaise: 10000 },
+      settings,
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(t.taxPaise).toBe(10800);
     expect(t.totalPaise).toBe(100800);
-    const off = computeTotals({ nights: 1, ratePaise: 100000, lines: [], discount: null, settings: noTax, paidBeforePaise: 0, paidNowPaise: 0 });
+    const off = computeTotals({
+      nights: 1,
+      ratePaise: 100000,
+      lines: [],
+      discount: null,
+      settings: noTax,
+      paidBeforePaise: 0,
+      paidNowPaise: 0,
+    });
     expect(off.taxPaise).toBe(0);
   });
 });
@@ -115,14 +181,25 @@ describe('lines and payments', () => {
     expect(lineAmount(3, 2050)).toBe(6150);
   });
   it('ignores void payments and nets refunds', () => {
-    expect(sumPayments([payment('s', 1000), payment('s', 500, { voided: true }), payment('s', -200, { kind: 'refund' })])).toBe(800);
+    expect(
+      sumPayments([
+        payment('s', 1000),
+        payment('s', 500, { voided: true }),
+        payment('s', -200, { kind: 'refund' }),
+      ]),
+    ).toBe(800);
   });
 });
 
 describe('running summary for the dashboard', () => {
   it('counts nights so far and the balance', () => {
     const s = stay({ checkIn: '2026-12-01' });
-    const r = runningSummary(s, [line(s.id, 'Tea', 2, 2000)], [payment(s.id, 100000)], '2026-12-04');
+    const r = runningSummary(
+      s,
+      [line(s.id, 'Tea', 2, 2000)],
+      [payment(s.id, 100000)],
+      '2026-12-04',
+    );
     expect(r.nightsSoFar).toBe(3);
     expect(r.runningTotalPaise).toBe(604000);
     expect(r.advancePaise).toBe(100000);

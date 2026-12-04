@@ -8,7 +8,11 @@ export class BillingError extends Error {}
  * Nights = calendar nights between check-in and check-out dates, minimum 1.
  * An override (set by staff at checkout) wins, and may be 0 for a day-use room.
  */
-export function computeNights(checkIn: ISODate, checkOut: ISODate, override?: number | null): number {
+export function computeNights(
+  checkIn: ISODate,
+  checkOut: ISODate,
+  override?: number | null,
+): number {
   if (override !== undefined && override !== null) {
     if (!Number.isInteger(override) || override < 0 || override > 365) {
       throw new BillingError('Nights must be a whole number between 0 and 365');

@@ -24,7 +24,8 @@ export async function readJournal(fs: Fs, file: string): Promise<Op[]> {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line) as Op;
-      if (typeof parsed === 'object' && parsed !== null && typeof parsed.type === 'string') ops.push(parsed);
+      if (typeof parsed === 'object' && parsed !== null && typeof parsed.type === 'string')
+        ops.push(parsed);
     } catch {
       // A half-written last line (power cut during append) is ignored; that change never showed as saved.
     }

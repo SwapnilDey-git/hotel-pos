@@ -45,7 +45,13 @@ export class Store {
   private pending: Op[] = [];
   private data: AppData = this.base;
   private lastMtime: number | null = null;
-  private save: SaveState = { status: 'saved', pending: 0, message: '', dropped: [], lastSavedAt: '' };
+  private save: SaveState = {
+    status: 'saved',
+    pending: 0,
+    message: '',
+    dropped: [],
+    lastSavedAt: '',
+  };
   private loadError = '';
   private chain: Promise<void> = Promise.resolve();
 
@@ -83,7 +89,10 @@ export class Store {
       const firstRun = this.lastMtime === null;
       if (firstRun || this.pending.length > 0) await this.flush(false);
     } else {
-      this.setSave({ status: 'error', message: `The data file could not be read: ${this.loadError}` });
+      this.setSave({
+        status: 'error',
+        message: `The data file could not be read: ${this.loadError}`,
+      });
     }
     return this.snapshot();
   }
@@ -100,7 +109,10 @@ export class Store {
 
   /** Validate and apply an op. Throws DomainError (shown to the user) if it is not allowed. */
   async dispatch(op: Op): Promise<Snapshot> {
-    if (this.loadError) throw new Error('The data file could not be read, so changes are switched off until it is fixed.');
+    if (this.loadError)
+      throw new Error(
+        'The data file could not be read, so changes are switched off until it is fixed.',
+      );
     const next = applyOp(this.data, op);
     await appendJournal(this.fs, this.journalPath, op);
     this.data = next;
@@ -111,7 +123,13 @@ export class Store {
 
   /** Try saving again. `force` ignores an Excel owner-lock file that may be left over from a crash. */
   async retry(force: boolean): Promise<Snapshot> {
+    const seen = this.save.dropped;
     await this.flush(force);
+    // Dropped changes already shown to the person are cleared once everything is saved;
+    // any found during this retry stay listed.
+    if (this.save.status === 'saved' && seen.length > 0) {
+      this.setSave({ dropped: this.save.dropped.filter((d) => !seen.includes(d)) });
+    }
     return this.snapshot();
   }
 

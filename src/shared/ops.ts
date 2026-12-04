@@ -4,7 +4,14 @@
  * process keep unsaved changes in a journal and re-apply them if the workbook was locked or
  * edited in Excel in the meantime.
  */
-import { computeNights, computeTotals, discountAmount, sumPayments, toBillLines, BillingError } from './billing';
+import {
+  computeNights,
+  computeTotals,
+  discountAmount,
+  sumPayments,
+  toBillLines,
+  BillingError,
+} from './billing';
 import { isISODate, type ISODate, type Stamp } from './dates';
 import type {
   AppData,
@@ -114,15 +121,20 @@ function assertPayment(p: Payment, expectedKind: Payment['kind'] | Payment['kind
 function assertLines(lines: OrderLine[]): void {
   if (lines.length === 0) fail('Add at least one item');
   for (const l of lines) {
-    if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > 999) fail(`Quantity for ${l.itemName} must be 1–999`);
-    if (!Number.isSafeInteger(l.ratePaise) || l.ratePaise < 0) fail(`Price for ${l.itemName} is not valid`);
+    if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > 999)
+      fail(`Quantity for ${l.itemName} must be 1–999`);
+    if (!Number.isSafeInteger(l.ratePaise) || l.ratePaise < 0)
+      fail(`Price for ${l.itemName} is not valid`);
     if (!l.itemName.trim()) fail('Item name is missing');
   }
 }
 
-function assertStayFields(stay: Pick<Stay, 'guestName' | 'guests' | 'checkIn' | 'expectedCheckOut' | 'ratePaise'>): void {
+function assertStayFields(
+  stay: Pick<Stay, 'guestName' | 'guests' | 'checkIn' | 'expectedCheckOut' | 'ratePaise'>,
+): void {
   if (!stay.guestName.trim()) fail('Enter the guest name');
-  if (!Number.isInteger(stay.guests) || stay.guests < 1 || stay.guests > 20) fail('Number of guests must be 1–20');
+  if (!Number.isInteger(stay.guests) || stay.guests < 1 || stay.guests > 20)
+    fail('Number of guests must be 1–20');
   if (!isISODate(stay.checkIn)) fail('Check-in date is not valid');
   if (!isISODate(stay.expectedCheckOut)) fail('Expected check-out date is not valid');
   if (stay.expectedCheckOut < stay.checkIn) fail('Expected check-out is before check-in');
@@ -143,10 +155,15 @@ export function applyOp(data: AppData, op: Op): AppData {
     case 'settings.update': {
       const settings = { ...data.settings, ...op.patch };
       if (!settings.hotelName.trim()) fail('Hotel name cannot be empty');
-      if (!Number.isInteger(settings.taxRateBp) || settings.taxRateBp < 0 || settings.taxRateBp > 5000) {
+      if (
+        !Number.isInteger(settings.taxRateBp) ||
+        settings.taxRateBp < 0 ||
+        settings.taxRateBp > 5000
+      ) {
         fail('Tax rate must be between 0% and 50%');
       }
-      if (!/^[A-Z0-9]{1,6}$/.test(settings.billPrefix)) fail('Bill prefix must be 1–6 capital letters/digits');
+      if (!/^[A-Z0-9]{1,6}$/.test(settings.billPrefix))
+        fail('Bill prefix must be 1–6 capital letters/digits');
       return { ...data, settings };
     }
 
@@ -155,16 +172,21 @@ export function applyOp(data: AppData, op: Op): AppData {
       if (!number) fail('Enter a room number');
       if (data.rooms.some((r) => r.number === number)) fail(`Room ${number} already exists`);
       if (!ROOM_TYPES.includes(op.room.type)) fail('Choose a room type');
-      if (!Number.isSafeInteger(op.room.ratePaise) || op.room.ratePaise < 0) fail('Rate is not valid');
+      if (!Number.isSafeInteger(op.room.ratePaise) || op.room.ratePaise < 0)
+        fail('Rate is not valid');
       return { ...data, rooms: [...data.rooms, { ...op.room, number }] };
     }
 
     case 'room.update': {
-      const room = data.rooms.find((r) => r.number === op.number) ?? fail(`Room ${op.number} not found`);
+      const room =
+        data.rooms.find((r) => r.number === op.number) ?? fail(`Room ${op.number} not found`);
       const next = { ...room, ...op.patch };
       if (!ROOM_TYPES.includes(next.type)) fail('Choose a room type');
       if (!Number.isSafeInteger(next.ratePaise) || next.ratePaise < 0) fail('Rate is not valid');
-      if (!next.active && data.stays.some((s) => s.roomNumber === room.number && OCCUPYING.has(s.status))) {
+      if (
+        !next.active &&
+        data.stays.some((s) => s.roomNumber === room.number && OCCUPYING.has(s.status))
+      ) {
         fail(`Room ${room.number} has a guest in it; check them out first`);
       }
       return { ...data, rooms: data.rooms.map((r) => (r.number === op.number ? next : r)) };
@@ -174,8 +196,10 @@ export function applyOp(data: AppData, op: Op): AppData {
       const name = op.item.name.trim();
       if (!name) fail('Enter the item name');
       if (data.menu.some((m) => m.id === op.item.id)) fail('Item already exists');
-      if (data.menu.some((m) => m.name.toLowerCase() === name.toLowerCase())) fail(`"${name}" is already on the menu`);
-      if (!Number.isSafeInteger(op.item.pricePaise) || op.item.pricePaise < 0) fail('Price is not valid');
+      if (data.menu.some((m) => m.name.toLowerCase() === name.toLowerCase()))
+        fail(`"${name}" is already on the menu`);
+      if (!Number.isSafeInteger(op.item.pricePaise) || op.item.pricePaise < 0)
+        fail('Price is not valid');
       return { ...data, menu: [...data.menu, { ...op.item, name }] };
     }
 
@@ -183,7 +207,9 @@ export function applyOp(data: AppData, op: Op): AppData {
       const item = data.menu.find((m) => m.id === op.id) ?? fail('Item not found');
       const next = { ...item, ...op.patch, name: (op.patch.name ?? item.name).trim() };
       if (!next.name) fail('Item name cannot be empty');
-      if (data.menu.some((m) => m.id !== item.id && m.name.toLowerCase() === next.name.toLowerCase())) {
+      if (
+        data.menu.some((m) => m.id !== item.id && m.name.toLowerCase() === next.name.toLowerCase())
+      ) {
         fail(`"${next.name}" is already on the menu`);
       }
       if (!Number.isSafeInteger(next.pricePaise) || next.pricePaise < 0) fail('Price is not valid');
@@ -193,7 +219,8 @@ export function applyOp(data: AppData, op: Op): AppData {
     case 'stay.create': {
       const { stay, advance } = op;
       if (data.stays.some((s) => s.id === stay.id)) fail('Stay already exists');
-      if (stay.status !== 'booked' && stay.status !== 'in-house') fail('New stay must be booked or in-house');
+      if (stay.status !== 'booked' && stay.status !== 'in-house')
+        fail('New stay must be booked or in-house');
       assertStayFields(stay);
       assertRoom(data, stay.roomNumber);
       if (stay.status === 'in-house') assertRoomFree(data, stay.roomNumber, stay.id);
@@ -208,7 +235,8 @@ export function applyOp(data: AppData, op: Op): AppData {
 
     case 'stay.update': {
       const stay = findStay(data, op.id);
-      if (!['booked', 'in-house', 'correcting'].includes(stay.status)) fail('This stay is closed and cannot be changed');
+      if (!['booked', 'in-house', 'correcting'].includes(stay.status))
+        fail('This stay is closed and cannot be changed');
       const next: Stay = { ...stay, ...op.patch };
       if (op.patch.roomNumber && op.patch.roomNumber !== stay.roomNumber) {
         const room = assertRoom(data, op.patch.roomNumber);
@@ -228,7 +256,12 @@ export function applyOp(data: AppData, op: Op): AppData {
       const expectedCheckOut = stay.expectedCheckOut < op.date ? op.date : stay.expectedCheckOut;
       return {
         ...data,
-        stays: replaceStay(data, { ...stay, status: 'in-house', checkIn: op.date, expectedCheckOut }),
+        stays: replaceStay(data, {
+          ...stay,
+          status: 'in-house',
+          checkIn: op.date,
+          expectedCheckOut,
+        }),
       };
     }
 
@@ -243,14 +276,19 @@ export function applyOp(data: AppData, op: Op): AppData {
         payments.push(op.refund);
       }
       const notes = [stay.notes, `Booking cancelled: ${op.reason}`].filter(Boolean).join(' | ');
-      return { ...data, stays: replaceStay(data, { ...stay, status: 'cancelled', notes }), payments };
+      return {
+        ...data,
+        stays: replaceStay(data, { ...stay, status: 'cancelled', notes }),
+        payments,
+      };
     }
 
     case 'order.add': {
       assertLines(op.lines);
       for (const line of op.lines) {
         const stay = findStay(data, line.stayId);
-        if (stay.status !== 'in-house' && stay.status !== 'correcting') fail(`${stay.guestName} is not checked in`);
+        if (stay.status !== 'in-house' && stay.status !== 'correcting')
+          fail(`${stay.guestName} is not checked in`);
         if (data.orders.some((o) => o.id === line.id)) fail('Duplicate order line');
       }
       return { ...data, orders: [...data.orders, ...op.lines] };
@@ -260,14 +298,19 @@ export function applyOp(data: AppData, op: Op): AppData {
       const line = data.orders.find((o) => o.id === op.lineId) ?? fail('Item not found');
       if (!line.stayId) fail('Items on an issued bill cannot be removed');
       const stay = findStay(data, line.stayId);
-      if (stay.status !== 'in-house' && stay.status !== 'correcting') fail('This stay is already billed');
-      return { ...data, orders: data.orders.map((o) => (o.id === line.id ? { ...o, voided: true } : o)) };
+      if (stay.status !== 'in-house' && stay.status !== 'correcting')
+        fail('This stay is already billed');
+      return {
+        ...data,
+        orders: data.orders.map((o) => (o.id === line.id ? { ...o, voided: true } : o)),
+      };
     }
 
     case 'payment.add': {
       assertPayment(op.payment, 'advance');
       const stay = findStay(data, op.payment.stayId);
-      if (!['booked', 'in-house', 'correcting'].includes(stay.status)) fail('This stay is already billed');
+      if (!['booked', 'in-house', 'correcting'].includes(stay.status))
+        fail('This stay is already billed');
       return { ...data, payments: [...data.payments, op.payment] };
     }
 
@@ -284,7 +327,8 @@ export function applyOp(data: AppData, op: Op): AppData {
 
 function checkout(data: AppData, op: Extract<Op, { type: 'checkout' }>): AppData {
   const stay = findStay(data, op.stayId);
-  if (stay.status !== 'in-house' && stay.status !== 'correcting') fail(`${stay.guestName} is not checked in`);
+  if (stay.status !== 'in-house' && stay.status !== 'correcting')
+    fail(`${stay.guestName} is not checked in`);
   if (!isISODate(op.checkOut)) fail('Check-out date is not valid');
   if (op.checkOut < stay.checkIn) fail('Check-out date is before check-in date');
   let nights: number;
@@ -352,7 +396,9 @@ function checkout(data: AppData, op: Extract<Op, { type: 'checkout' }>): AppData
     replacesBillNo,
     replacedByBillNo: '',
   };
-  const bills = data.bills.map((b) => (b.number === replacesBillNo ? { ...b, replacedByBillNo: number } : b));
+  const bills = data.bills.map((b) =>
+    b.number === replacesBillNo ? { ...b, replacedByBillNo: number } : b,
+  );
   return {
     ...data,
     stays: replaceStay(data, {
@@ -433,16 +479,24 @@ function issueWalkIn(data: AppData, op: Extract<Op, { type: 'walkin.issue' }>): 
     replacesBillNo: op.replacesBillNo,
     replacedByBillNo: '',
   };
-  const bills = data.bills.map((b) => (b.number === op.replacesBillNo ? { ...b, replacedByBillNo: number } : b));
+  const bills = data.bills.map((b) =>
+    b.number === op.replacesBillNo ? { ...b, replacedByBillNo: number } : b,
+  );
   const orders = [...data.orders, ...filled];
   return { ...data, orders, payments, bills: [...bills, bill] };
 }
 
 function cancelBill(data: AppData, op: Extract<Op, { type: 'bill.cancel' }>): AppData {
-  const bill = data.bills.find((b) => b.number === op.billNo) ?? fail(`Bill ${op.billNo} not found`);
+  const bill =
+    data.bills.find((b) => b.number === op.billNo) ?? fail(`Bill ${op.billNo} not found`);
   if (bill.status === 'cancelled') fail(`Bill ${bill.number} is already cancelled`);
   if (!op.reason.trim()) fail('Write a short reason for cancelling');
-  const cancelled: Bill = { ...bill, status: 'cancelled', cancelledAt: op.at, cancelReason: op.reason.trim() };
+  const cancelled: Bill = {
+    ...bill,
+    status: 'cancelled',
+    cancelledAt: op.at,
+    cancelReason: op.reason.trim(),
+  };
   const bills = data.bills.map((b) => (b.number === bill.number ? cancelled : b));
   if (bill.kind === 'room') {
     const stay = findStay(data, bill.stayId);
@@ -452,7 +506,9 @@ function cancelBill(data: AppData, op: Extract<Op, { type: 'bill.cancel' }>): Ap
     return { ...data, bills, stays: replaceStay(data, { ...stay, status: 'correcting' }) };
   }
   // Walk-in: the payment for the cancelled bill no longer counts as a collection.
-  const payments = data.payments.map((p) => (p.billNo === bill.number ? { ...p, voided: true } : p));
+  const payments = data.payments.map((p) =>
+    p.billNo === bill.number ? { ...p, voided: true } : p,
+  );
   return { ...data, bills, payments };
 }
 
@@ -471,7 +527,10 @@ export function previewDiscount(subtotal: number, discount: Discount | null): nu
 }
 
 /** Apply ops one by one; ops that no longer apply (e.g. after an external edit) are reported. */
-export function replay(base: AppData, ops: readonly Op[]): { data: AppData; rejected: { op: Op; reason: string }[] } {
+export function replay(
+  base: AppData,
+  ops: readonly Op[],
+): { data: AppData; rejected: { op: Op; reason: string }[] } {
   let data = base;
   const rejected: { op: Op; reason: string }[] = [];
   for (const op of ops) {

@@ -63,9 +63,14 @@ class RowReader {
     if (v instanceof Date) return v.toISOString().slice(0, 10);
     if (typeof v === 'object') {
       const o = v as { text?: unknown; richText?: { text: string }[]; result?: unknown };
-      if (Array.isArray(o.richText)) return o.richText.map((t) => t.text).join('').trim();
+      if (Array.isArray(o.richText))
+        return o.richText
+          .map((t) => t.text)
+          .join('')
+          .trim();
       if (typeof o.text === 'string') return o.text.trim();
-      if (o.result !== undefined && o.result !== null) return String(o.result as string | number).trim();
+      if (o.result !== undefined && o.result !== null)
+        return String(o.result as string | number).trim();
       return '';
     }
     return String(v as string | number | boolean).trim();
@@ -74,7 +79,9 @@ class RowReader {
   number(col: string, fallback?: number): number {
     const raw = this.values.get(col);
     const v =
-      typeof raw === 'object' && raw !== null && 'result' in raw ? (raw as { result: unknown }).result : raw;
+      typeof raw === 'object' && raw !== null && 'result' in raw
+        ? (raw as { result: unknown }).result
+        : raw;
     if (v === null || v === undefined || v === '') {
       if (fallback !== undefined) return fallback;
       this.fail(col, 'is empty');
@@ -125,18 +132,32 @@ class RowReader {
 const yesNo = (b: boolean): string => (b ? 'Yes' : 'No');
 const money = (p: number): number => paiseToRupeesNumber(p);
 
-const MODE_LABELS: Record<PaymentMode, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank transfer' };
+const MODE_LABELS: Record<PaymentMode, string> = {
+  cash: 'Cash',
+  upi: 'UPI',
+  card: 'Card',
+  bank: 'Bank transfer',
+};
 function modeFromText(r: RowReader, col: string): PaymentMode {
   const t = r.text(col).toLowerCase();
   const found = PAYMENT_MODES.find((m) => m === t || MODE_LABELS[m].toLowerCase() === t);
-  if (!found) throw new WorkbookError(`Payment mode "${t}" in column "${col}" is not one of Cash, UPI, Card, Bank transfer`);
+  if (!found)
+    throw new WorkbookError(
+      `Payment mode "${t}" in column "${col}" is not one of Cash, UPI, Card, Bank transfer`,
+    );
   return found;
 }
 function optionalMode(r: RowReader, col: string): PaymentMode | '' {
   return r.text(col) === '' ? '' : modeFromText(r, col);
 }
 
-const STAY_STATUSES: readonly StayStatus[] = ['booked', 'in-house', 'correcting', 'checked-out', 'cancelled'];
+const STAY_STATUSES: readonly StayStatus[] = [
+  'booked',
+  'in-house',
+  'correcting',
+  'checked-out',
+  'cancelled',
+];
 const PAYMENT_KINDS: readonly PaymentKind[] = ['advance', 'settlement', 'walk-in', 'refund'];
 
 const ROOMS: SheetSpec<Room> = {
@@ -299,7 +320,9 @@ function parseSnapshot(text: string, billNo: string): BillSnapshot {
       taxRateBp: raw.taxRateBp ?? 0,
     };
   } catch {
-    throw new WorkbookError(`Bills sheet: the details of bill ${billNo} are damaged (column "Bill Details")`);
+    throw new WorkbookError(
+      `Bills sheet: the details of bill ${billNo} are damaged (column "Bill Details")`,
+    );
   }
 }
 
@@ -327,7 +350,11 @@ const BILLS: SheetSpec<Bill> = {
     { header: 'Total (₹)', width: 12, money: true, get: (b) => money(b.totalPaise) },
     { header: 'Advance Paid (₹)', width: 12, money: true, get: (b) => money(b.advancePaise) },
     { header: 'Paid Now (₹)', width: 12, money: true, get: (b) => money(b.paidNowPaise) },
-    { header: 'Payment Mode', width: 13, get: (b) => (b.paymentMode ? MODE_LABELS[b.paymentMode] : '') },
+    {
+      header: 'Payment Mode',
+      width: 13,
+      get: (b) => (b.paymentMode ? MODE_LABELS[b.paymentMode] : ''),
+    },
     { header: 'Balance (₹)', width: 12, money: true, get: (b) => money(b.balancePaise) },
     { header: 'Cancelled At', width: 17, get: (b) => b.cancelledAt },
     { header: 'Cancel Reason', width: 24, get: (b) => b.cancelReason },
@@ -352,7 +379,8 @@ const BILLS: SheetSpec<Bill> = {
   parse: (r) => {
     const number = r.text('Bill No');
     const seq = Number(/(\d+)$/.exec(number)?.[1] ?? NaN);
-    if (!Number.isInteger(seq)) throw new WorkbookError(`Bills sheet: "${number}" is not a valid bill number`);
+    if (!Number.isInteger(seq))
+      throw new WorkbookError(`Bills sheet: "${number}" is not a valid bill number`);
     const snap = parseSnapshot(r.text('Bill Details (do not edit)'), number);
     return {
       id: number,
@@ -399,7 +427,11 @@ const SETTING_KEYS: { key: keyof Settings; label: string; note: string }[] = [
   { key: 'hotelName', label: 'Hotel name', note: 'Printed at the top of every bill' },
   { key: 'address', label: 'Address', note: 'Printed under the hotel name' },
   { key: 'phone', label: 'Phone', note: 'Printed under the address' },
-  { key: 'billPrefix', label: 'Bill number prefix', note: 'Bills are numbered KH-0001, KH-0002, …' },
+  {
+    key: 'billPrefix',
+    label: 'Bill number prefix',
+    note: 'Bills are numbered KH-0001, KH-0002, …',
+  },
   { key: 'roundToRupee', label: 'Round bill to nearest rupee', note: 'Yes or No' },
   { key: 'taxEnabled', label: 'Charge tax (GST)', note: 'Yes or No. Off for now.' },
   { key: 'taxLabel', label: 'Tax name', note: 'For example GST' },
@@ -422,7 +454,7 @@ function writeSettings(ws: ExcelJS.Worksheet, s: Settings): void {
 
 function readSettings(ws: ExcelJS.Worksheet | undefined): Settings {
   const settings: Settings = { ...DEFAULT_SETTINGS };
-  if (!ws) return settings;
+  if (!ws) throw new WorkbookError('The Settings sheet is missing');
   const byLabel = new Map(SETTING_KEYS.map((k) => [k.label.toLowerCase(), k.key]));
   ws.eachRow((row, rowNo) => {
     if (rowNo === 1) return;
@@ -449,7 +481,11 @@ function readSettings(ws: ExcelJS.Worksheet | undefined): Settings {
   return settings;
 }
 
-const HEADER_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECE9E1' } };
+const HEADER_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFECE9E1' },
+};
 
 function writeSheet<T>(wb: ExcelJS.Workbook, spec: SheetSpec<T>, rows: readonly T[]): void {
   const ws = wb.addWorksheet(spec.name, { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -475,7 +511,8 @@ function styleHeader(ws: ExcelJS.Worksheet): void {
 
 function readSheet<T>(wb: ExcelJS.Workbook, spec: SheetSpec<T>): T[] {
   const ws = wb.getWorksheet(spec.name);
-  if (!ws) return [];
+  // Never treat a missing sheet as empty: the next save would write it back empty and lose data.
+  if (!ws) throw new WorkbookError(`The ${spec.name} sheet is missing`);
   const headerRow = ws.getRow(1);
   const colByHeader = new Map<string, number>();
   headerRow.eachCell((cell, colNo) => {
@@ -509,11 +546,19 @@ export function buildWorkbook(data: AppData): ExcelJS.Workbook {
   writeSettings(wb.addWorksheet('Settings'), data.settings);
   styleHeader(wb.getWorksheet('Settings') as ExcelJS.Worksheet);
   writeSheet(wb, ROOMS, data.rooms);
-  writeSheet(wb, MENU, data.menu.slice().sort((a, b) => a.sort - b.sort));
+  writeSheet(
+    wb,
+    MENU,
+    data.menu.slice().sort((a, b) => a.sort - b.sort),
+  );
   writeSheet(wb, GUESTS, data.stays);
   writeSheet(wb, ORDERS, data.orders);
   writeSheet(wb, PAYMENTS, data.payments);
-  writeSheet(wb, BILLS, data.bills.slice().sort((a, b) => a.seq - b.seq));
+  writeSheet(
+    wb,
+    BILLS,
+    data.bills.slice().sort((a, b) => a.seq - b.seq),
+  );
   return wb;
 }
 
@@ -527,7 +572,9 @@ export async function bufferToData(buffer: Buffer): Promise<AppData> {
   try {
     await wb.xlsx.load(buffer as unknown as ArrayBuffer);
   } catch (e) {
-    throw new WorkbookError(`The data file could not be opened as an Excel workbook (${(e as Error).message})`);
+    throw new WorkbookError(
+      `The data file could not be opened as an Excel workbook (${(e as Error).message})`,
+    );
   }
   const data: AppData = {
     settings: readSettings(wb.getWorksheet('Settings')),
@@ -538,10 +585,26 @@ export async function bufferToData(buffer: Buffer): Promise<AppData> {
     payments: readSheet(wb, PAYMENTS),
     bills: readSheet(wb, BILLS),
   };
-  checkUnique('Rooms', 'Room No', data.rooms.map((r) => r.number));
-  checkUnique('Menu', 'Item ID', data.menu.map((m) => m.id));
-  checkUnique('Guests', 'Stay ID', data.stays.map((s) => s.id));
-  checkUnique('Bills', 'Bill No', data.bills.map((b) => b.number));
+  checkUnique(
+    'Rooms',
+    'Room No',
+    data.rooms.map((r) => r.number),
+  );
+  checkUnique(
+    'Menu',
+    'Item ID',
+    data.menu.map((m) => m.id),
+  );
+  checkUnique(
+    'Guests',
+    'Stay ID',
+    data.stays.map((s) => s.id),
+  );
+  checkUnique(
+    'Bills',
+    'Bill No',
+    data.bills.map((b) => b.number),
+  );
   return data;
 }
 

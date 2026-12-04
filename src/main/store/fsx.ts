@@ -60,7 +60,12 @@ export const nodeFs: Fs = {
 };
 
 export function isCode(e: unknown, ...codes: string[]): boolean {
-  return typeof e === 'object' && e !== null && 'code' in e && codes.includes(String((e as { code: unknown }).code));
+  return (
+    typeof e === 'object' &&
+    e !== null &&
+    'code' in e &&
+    codes.includes(String((e as { code: unknown }).code))
+  );
 }
 
 /** Errors that mean "another program (Excel) has the file open". */
