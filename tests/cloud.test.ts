@@ -1,18 +1,17 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkConnectInput, type CloudStatus } from '@shared/cloud';
 import {
-  checkConnectInput,
-  cleanSearch,
-  cloudDaySummary,
-  fingerprint,
-  fromCloudRow,
-  rowsToSync,
-  toCloudRow,
-  type CloudBillRow,
-  type CloudStatus,
-} from '@shared/cloud';
+  excelEditsToOps,
+  fold,
+  keepPrivate,
+  shareable,
+  withBillNo,
+  type LogRow,
+} from '@shared/oplog';
+import { applyOp, nextBillNo, webBillPrefix, type Op } from '@shared/ops';
 import type { AppData } from '@shared/types';
 import {
   CloudSync,
@@ -23,93 +22,150 @@ import {
   type Secrets,
 } from '../src/main/cloud/sync';
 import { nodeFs } from '../src/main/store/fsx';
-import { id, payment, pricedData, run, stay } from './fixtures';
+import { Store, WORKBOOK_NAME } from '../src/main/store/repository';
+import { bufferToData, workbookToBuffer } from '../src/main/store/workbook';
+import { id, line, payment, pricedData, run, stay } from './fixtures';
 
 const at = '2026-12-04 11:00';
 
-/** Two stays checked out: KH-0001 (with an advance that has a private note) and KH-0002. */
-function billedData(): AppData {
-  const a = stay({ phone: '98320 12345', idProof: 'AADHAAR 1234 5678' });
-  const b = stay({ roomNumber: '201', roomType: '4 bedded room', ratePaise: 300000 });
-  return run(
-    pricedData(),
-    {
-      type: 'stay.create',
-      at,
-      stay: a,
-      advance: payment(a.id, 100000, { mode: 'upi', note: 'paid by brother, call 99999' }),
-    },
-    { type: 'stay.create', at, stay: b, advance: null },
-    {
-      type: 'checkout',
-      at,
-      stayId: a.id,
-      billId: id('B'),
-      checkOut: '2026-12-04',
-      nightsOverride: null,
-      discount: null,
-      payment: payment(a.id, 500000, { kind: 'settlement', mode: 'cash', date: '2026-12-04' }),
-    },
-    {
-      type: 'checkout',
-      at: '2026-12-04 12:30',
-      stayId: b.id,
-      billId: id('B'),
-      checkOut: '2026-12-04',
-      nightsOverride: null,
-      discount: null,
-      payment: null,
-    },
-  );
+/** The item at index i, which the test knows is there. */
+function pick<T>(items: T[], i: number): T {
+  const item = items[i];
+  if (item === undefined) throw new Error(`no item ${i}`);
+  return item;
 }
 
-describe('the online copy of a bill', () => {
-  it('never carries the guest phone, ID number or payment notes', () => {
-    const data = billedData();
-    const bill = data.bills[0];
-    if (!bill) throw new Error('no bill');
-    const row = toCloudRow(data, bill);
-    const text = JSON.stringify(row);
-    expect(text).not.toContain('98320');
-    expect(text).not.toContain('AADHAAR');
-    expect(text).not.toContain('brother');
-    expect(row.bill.phone).toBe('');
-    expect(row.guest_name).toBe('Pema Sherpa');
-    expect(row.issued_date).toBe('2026-12-04');
-    expect(row.advances.map((p) => p.amountPaise)).toEqual([100000]);
-    expect(row.hotel.hotelName).toBe(data.settings.hotelName);
+const checkoutOp = (stayId: string, billNo?: string): Op => ({
+  type: 'checkout',
+  at,
+  stayId,
+  billId: id('B'),
+  checkOut: '2026-12-04',
+  nightsOverride: null,
+  discount: null,
+  payment: null,
+  ...(billNo ? { billNo } : {}),
+});
+
+describe('sharing rules', () => {
+  it('never shares ID-proof numbers, and the PC keeps its own', () => {
+    const s = stay({ idProof: 'AADHAAR 1234' });
+    const create: Op = { type: 'stay.create', at, stay: s, advance: null };
+    expect(JSON.stringify(shareable(create))).not.toContain('AADHAAR');
+    const update: Op = { type: 'stay.update', at, id: s.id, patch: { idProof: 'X', guests: 3 } };
+    expect(shareable(update)).toEqual({ ...update, patch: { guests: 3 } });
+    const local = run(pricedData(), create);
+    const snap: Op = { type: 'snapshot', at, data: local };
+    expect(JSON.stringify(shareable(snap))).not.toContain('AADHAAR');
+    const shared = run(pricedData(), shareable(create));
+    expect(keepPrivate(shared, local).stays[0]?.idProof).toBe('AADHAAR 1234');
+    expect(keepPrivate(shared, pricedData())).toBe(shared);
+    const plain = checkoutOp('x');
+    expect(shareable(plain)).toBe(plain);
   });
 
-  it('round-trips into what the bill sheet needs', () => {
-    const data = billedData();
-    const bill = data.bills[0];
-    if (!bill) throw new Error('no bill');
-    const back = fromCloudRow(toCloudRow(data, bill));
-    expect(back.bill.totalPaise).toBe(bill.totalPaise);
-    expect(back.settings.address).toBe(data.settings.address);
-    expect(back.earlier).toHaveLength(1);
+  it('fixes the bill number inside the op so replaying gives the same number', () => {
+    const s = stay();
+    const before = run(pricedData(), { type: 'stay.create', at, stay: s, advance: null });
+    const op = checkoutOp(s.id);
+    const after = applyOp(before, op);
+    const fixed = withBillNo(op, before, after);
+    expect(fixed).toMatchObject({ billNo: 'KH-0001' });
+    expect(withBillNo(fixed, before, after)).toBe(fixed);
+    const cancel: Op = { type: 'bill.cancel', at, billNo: 'KH-0001', reason: 'x' };
+    expect(withBillNo(cancel, before, after)).toBe(cancel);
   });
 
-  it('is pending until uploaded, and again after the bill is cancelled', () => {
-    const data = billedData();
-    const pending = rowsToSync(data, {});
-    expect(pending.map((p) => p.row.bill_no)).toEqual(['KH-0001', 'KH-0002']);
-    const synced = Object.fromEntries(pending.map((p) => [p.row.bill_no, p.fp]));
-    expect(rowsToSync(data, synced)).toEqual([]);
-
-    const cancelled = run(data, { type: 'bill.cancel', at, billNo: 'KH-0002', reason: 'Typo' });
-    const again = rowsToSync(cancelled, synced);
-    expect(again.map((p) => p.row.bill_no)).toEqual(['KH-0002']);
-    expect(again[0]?.row.status).toBe('cancelled');
+  it('gives the website its own bill series and keeps the PC series unbroken', () => {
+    const a = stay();
+    const b = stay({ roomNumber: '201', roomType: '4 bedded room', ratePaise: 300000 });
+    let d = run(
+      pricedData(),
+      { type: 'stay.create', at, stay: a, advance: null },
+      { type: 'stay.create', at, stay: b, advance: null },
+    );
+    const web = webBillPrefix(d.settings);
+    expect(web).toBe('KHW');
+    expect(nextBillNo(d, web)).toBe('KHW-0001');
+    d = run(d, checkoutOp(a.id, 'KHW-0001'), checkoutOp(b.id));
+    expect(d.bills.map((x) => [x.number, x.seq])).toEqual([
+      ['KHW-0001', 1],
+      ['KH-0001', 2],
+    ]);
+    expect(nextBillNo(d, 'KH')).toBe('KH-0002');
+    const c = stay({ roomNumber: '301', roomType: 'Deluxe room', ratePaise: 350000 });
+    const d2 = run(d, { type: 'stay.create', at, stay: c, advance: null });
+    expect(() => applyOp(d2, checkoutOp(c.id, 'KHW-0001'))).toThrow(/already used/);
+    expect(() => applyOp(d2, checkoutOp(c.id, 'oops'))).toThrow(/not valid/);
+    const walk: Op = {
+      type: 'walkin.issue',
+      at,
+      billId: id('B'),
+      guestName: 'Walk-in',
+      phone: '',
+      lines: [line('', 'Tea', 1, 2000)],
+      discount: null,
+      payment: null,
+      replacesBillNo: '',
+      billNo: 'KHW-0002',
+    };
+    expect(applyOp(d2, walk).bills.at(-1)?.number).toBe('KHW-0002');
   });
 
-  it('fingerprints are stable and change with content', () => {
-    const data = billedData();
-    const bill = data.bills[0];
-    if (!bill) throw new Error('no bill');
-    const row = toCloudRow(data, bill);
-    expect(fingerprint(row)).toBe(fingerprint(toCloudRow(data, bill)));
-    expect(fingerprint({ ...row, status: 'cancelled' })).not.toBe(fingerprint(row));
+  it('builds the same data from the log, skipping ops that no longer fit', () => {
+    const s = stay();
+    const t = stay({ guestName: 'Other' });
+    const rows: LogRow[] = [
+      { id: 1, op_id: 'early', op: { type: 'stay.create', at, stay: s, advance: null } },
+      { id: 2, op_id: 'snap', op: { type: 'snapshot', at, data: pricedData() } },
+      { id: 3, op_id: 'a', op: { type: 'stay.create', at, stay: s, advance: null } },
+      { id: 4, op_id: 'b', op: { type: 'stay.create', at, stay: t, advance: null } },
+    ];
+    const all = fold(null, 0, rows);
+    expect(all.cursor).toBe(4);
+    expect(all.data?.stays.map((x) => x.guestName)).toEqual(['Pema Sherpa']);
+    expect([...all.rejected.keys()]).toEqual(['early', 'b']);
+    expect(all.rejected.get('b')).toMatch(/occupied/);
+    const half = fold(null, 0, rows.slice(0, 2));
+    const rest = fold(half.data, half.cursor, rows);
+    expect(rest.data).toEqual(all.data);
+    expect(() => applyOp(pricedData(), { type: 'snapshot', at, data: {} as AppData })).toThrow(
+      /damaged/,
+    );
+  });
+
+  it('turns Excel edits to prices, rooms and details into ops, and lists the rest', () => {
+    const before = pricedData();
+    const after: AppData = structuredClone(before);
+    after.settings.phone = '+91 00000 00000';
+    Object.assign(pick(after.rooms, 0), { ratePaise: 250000 });
+    after.rooms.push({ number: '999', type: 'Deluxe room', ratePaise: 1, active: true });
+    Object.assign(pick(after.menu, 0), { pricePaise: 4200, name: 'Fish thali (big)' });
+    after.menu.push({ id: 'M999', name: 'Momo', pricePaise: 9000, active: true, sort: 99 });
+    after.stays.push(stay());
+    const { ops, ignored } = excelEditsToOps(before, after, at);
+    expect(ops.map((o) => o.type)).toEqual([
+      'settings.update',
+      'room.update',
+      'room.add',
+      'menu.update',
+      'menu.add',
+    ]);
+    expect(ops[3]).toMatchObject({ patch: { pricePaise: 4200, name: 'Fish thali (big)' } });
+    expect(ignored).toEqual(['Guests']);
+    const removed: AppData = {
+      ...before,
+      rooms: before.rooms.slice(1),
+      menu: before.menu.slice(1),
+    };
+    expect(excelEditsToOps(before, removed, at).ignored).toEqual([
+      'Rooms (deleted rows)',
+      'Menu (deleted rows)',
+    ]);
+    const other: AppData = structuredClone(before);
+    Object.assign(pick(other.rooms, 0), { type: 'Deluxe room', active: false });
+    Object.assign(pick(other.menu, 1), { active: false, sort: 77 });
+    expect(excelEditsToOps(before, other, at).ops).toHaveLength(2);
   });
 
   it('checks what the owner types in Settings', () => {
@@ -131,16 +187,14 @@ describe('the online copy of a bill', () => {
   });
 });
 
-/** An in-memory stand-in for one Supabase project. */
+/** An in-memory stand-in for one Supabase project with the shared log. */
 function fakeSupabase() {
   const server = {
-    rows: new Map<string, CloudBillRow>(),
+    log: [] as { id: number; op_id: string; device: string; op: Op }[],
     offline: false,
     busy: false,
     role: 'sync' as string | null,
     expireNext: false,
-    posts: 0,
-    reads: 0,
     logins: 0,
     noTable: false,
   };
@@ -149,6 +203,16 @@ function fakeSupabase() {
     status,
     text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
   });
+  /** What append_op does (see supabase/migrations/20261206000000_shared_ops.sql). */
+  const append = (op_id: string, device: string, op: Op): number => {
+    const found = server.log.find((r) => r.op_id === op_id);
+    if (found) return found.id;
+    if (op.type === 'snapshot' && server.log.length > 0) throw new Error('already started');
+    if (/"idProof":"[^"]/.test(JSON.stringify(op))) throw new Error('ops_no_id_proof');
+    const row = { id: server.log.length + 1, op_id, device, op: structuredClone(op) };
+    server.log.push(row);
+    return row.id;
+  };
   const fetch: HttpFetch = async (url, init) => {
     if (server.offline) throw new TypeError('fetch failed');
     if (server.busy) return reply(503, 'Service Unavailable');
@@ -166,22 +230,30 @@ function fakeSupabase() {
     }
     if (u.pathname === '/rest/v1/app_users')
       return reply(200, server.role ? [{ role: server.role }] : []);
-    if (u.pathname === '/rest/v1/bills') {
-      if (server.noTable) return reply(404, { code: 'PGRST205', message: 'no table' });
-      if (init.method === 'GET') {
-        server.reads++;
-        return reply(200, []);
+    if (server.noTable) return reply(404, { code: 'PGRST205', message: 'no table' });
+    if (u.pathname === '/rest/v1/rpc/append_op') {
+      const b = JSON.parse(init.body ?? '{}') as { p_op_id: string; p_device: string; p_op: Op };
+      expect(b.p_device).toBe('pc');
+      try {
+        return reply(200, append(b.p_op_id, b.p_device, b.p_op));
+      } catch (e) {
+        return reply(400, { code: '23514', message: (e as Error).message });
       }
-      expect(init.headers.Prefer).toContain('resolution=merge-duplicates');
-      expect(u.searchParams.get('on_conflict')).toBe('bill_no');
-      server.posts++;
-      for (const r of JSON.parse(init.body ?? '[]') as CloudBillRow[])
-        server.rows.set(r.bill_no, r);
-      return reply(201, '');
+    }
+    if (u.pathname === '/rest/v1/ops') {
+      const after = Number((u.searchParams.get('id') ?? 'gt.0').replace('gt.', ''));
+      const limit = Number(u.searchParams.get('limit') ?? 1000);
+      const rows = server.log.filter((r) => r.id > after).slice(0, limit);
+      return reply(
+        200,
+        rows.map((r) => ({ id: r.id, op_id: r.op_id, op: r.op })),
+      );
     }
     return reply(404, 'not found');
   };
-  return { server, fetch };
+  /** Something done on the website. */
+  const web = (op: Op): number => append(crypto.randomUUID(), 'web', op);
+  return { server, fetch, web };
 }
 
 const secrets: Secrets = {
@@ -197,250 +269,298 @@ const input = {
   password: 'right',
 };
 
-describe('copying bills to Supabase', () => {
+describe('sharing the PC data with the website', () => {
   let dir: string;
-  let data: AppData;
   let statuses: CloudStatus[];
-  let clock: Date;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), 'kinley-cloud-'));
-    data = billedData();
+    dir = await mkdtemp(path.join(tmpdir(), 'kinley-share-'));
     statuses = [];
-    clock = new Date('2026-12-04T13:00:00');
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const make = (fetch: HttpFetch, over: Partial<Secrets> = {}) =>
-    new CloudSync({
+  /** A PC with priced data, a store and a sync wired like main/index.ts. */
+  async function pc(fetch: HttpFetch, over: Partial<Secrets> = {}, start = pricedData()) {
+    await writeFile(path.join(dir, WORKBOOK_NAME), await workbookToBuffer(start));
+    const store = new Store({ dir, fs: nodeFs, now: () => new Date(2026, 11, 4, 11, 0) });
+    const sync = new CloudSync({
       dir,
       fs: nodeFs,
       fetch,
       secrets: { ...secrets, ...over },
-      getData: () => data,
+      store: {
+        exclusive: (fn) => store.exclusive(fn),
+        adopt: (fn) => store.adopt(fn),
+        report: (notes) => store.report(notes),
+        backupTo: (name) => store.backupTo(name),
+      },
       onStatus: (s) => statuses.push(s),
-      now: () => clock,
-      debounceMs: 5,
+      now: () => new Date(2026, 11, 4, 11, 0),
+      debounceMs: 60_000,
     });
+    await store.open();
+    await sync.open();
+    store.share = sync;
+    return { store, sync };
+  }
+
+  const fileData = async (): Promise<AppData> =>
+    bufferToData(await readFile(path.join(dir, WORKBOOK_NAME)));
 
   it('is off until connected', async () => {
     const { fetch } = fakeSupabase();
-    const sync = make(fetch);
-    expect((await sync.open()).state).toBe('off');
+    const { sync } = await pc(fetch);
+    expect(sync.status().state).toBe('off');
+    expect(sync.active()).toBe(false);
     expect((await sync.syncNow()).state).toBe('off');
     sync.kick();
   });
 
-  it('connects, uploads every bill once, and stores the password sealed', async () => {
+  it('starts the shared data from the PC, without ID numbers, and sends each change', async () => {
     const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+    const { store, sync } = await pc(fetch);
+    const s = stay({ idProof: 'PASSPORT Z123' });
+    await store.dispatch({ type: 'stay.create', at, stay: s, advance: payment(s.id, 50000) });
     expect(await sync.connect(input)).toEqual({ ok: true });
-    const done = await sync.syncNow();
-    expect(done.state).toBe('synced');
-    expect(done.pending).toBe(0);
-    expect(done.lastSyncedAt).toBe('2026-12-04 13:00');
-    expect([...server.rows.keys()].sort()).toEqual(['KH-0001', 'KH-0002']);
+    expect(server.log.map((r) => r.op.type)).toEqual(['snapshot']);
+    expect(JSON.stringify(server.log)).not.toContain('PASSPORT');
 
+    await store.dispatch(checkoutOp(s.id));
+    expect(sync.status().pending).toBe(1);
+    const st = await sync.syncNow();
+    expect(st).toMatchObject({ state: 'synced', pending: 0 });
+    expect(server.log[1]?.op).toMatchObject({ type: 'checkout', billNo: 'KH-0001' });
+    expect(store.snapshot().data.stays[0]?.idProof).toBe('PASSPORT Z123');
     const config = await readFile(path.join(dir, CONFIG_FILE), 'utf8');
     expect(config).not.toContain('"right"');
-    expect(config).toContain('sealed:');
-
-    // Nothing new: nothing sent.
-    const posts = server.posts;
+    // Sending again changes nothing.
     await sync.syncNow();
-    expect(server.posts).toBe(posts);
-
-    // A restart remembers what was sent.
-    const again = make(fetch);
-    expect((await again.open()).pending).toBe(0);
+    expect(server.log).toHaveLength(2);
   });
 
-  it('sends a cancelled bill again with its new status', async () => {
-    const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+  it('brings changes made on the website into the PC and its Excel file', async () => {
+    const { fetch, web } = fakeSupabase();
+    const { store, sync } = await pc(fetch);
     await sync.connect(input);
+    const s = stay({ guestName: 'Web Guest' });
+    web({ type: 'stay.create', at, stay: s, advance: null });
+    web(checkoutOp(s.id, 'KHW-0001'));
     await sync.syncNow();
-    data = run(data, { type: 'bill.cancel', at, billNo: 'KH-0001', reason: 'Wrong room' });
-    sync.kick();
-    expect(sync.status().pending).toBe(1);
-    await sync.syncNow();
-    expect(server.rows.get('KH-0001')?.status).toBe('cancelled');
+    expect(store.snapshot().data.bills.map((b) => b.number)).toEqual(['KHW-0001']);
+    expect((await fileData()).bills.map((b) => b.number)).toEqual(['KHW-0001']);
+    // The PC's own series is not affected.
+    const t = stay({ roomNumber: '201', roomType: '4 bedded room', ratePaise: 300000 });
+    await store.dispatch({ type: 'stay.create', at, stay: t, advance: null });
+    await store.dispatch(checkoutOp(t.id));
+    expect(store.snapshot().data.bills.map((b) => b.number)).toEqual(['KHW-0001', 'KH-0001']);
   });
 
-  it('keeps bills pending while offline and copies them when the internet is back', async () => {
+  it('keeps working offline and sends everything when the internet is back', async () => {
     const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+    const { store, sync } = await pc(fetch);
     await sync.connect(input);
-    await sync.syncNow();
-    data = run(data, { type: 'bill.cancel', at, billNo: 'KH-0002', reason: 'x' });
     server.offline = true;
-    const waiting = await sync.syncNow();
-    expect(waiting.state).toBe('waiting');
-    expect(waiting.pending).toBe(1);
-    expect(waiting.message).toMatch(/No internet/);
-
+    const s = stay();
+    await store.dispatch({ type: 'stay.create', at, stay: s, advance: null });
+    await store.dispatch(checkoutOp(s.id));
+    const st = await sync.syncNow();
+    expect(st).toMatchObject({ state: 'waiting', pending: 2 });
+    expect(st.message).toMatch(/No internet/);
     server.offline = false;
     server.busy = true;
-    expect((await sync.syncNow()).state).toBe('waiting');
+    expect((await sync.syncNow()).message).toMatch(/busy or paused/);
     server.busy = false;
-    expect((await sync.syncNow()).state).toBe('synced');
+    expect(await sync.syncNow()).toMatchObject({ state: 'synced', pending: 0 });
+    expect(server.log.map((r) => r.op.type)).toEqual(['snapshot', 'stay.create', 'checkout']);
+
+    // After a restart the PC carries on where it was.
+    const again = await pc(fetch, {}, await fileData());
+    expect(again.sync.status()).toMatchObject({ state: 'waiting' });
+    expect(again.sync.active()).toBe(true);
   });
 
-  it('checks in twice a day when there is nothing to send, so Supabase does not pause', async () => {
-    const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+  it('when both sides used the same room, the one that reached the website first wins', async () => {
+    const { server, fetch, web } = fakeSupabase();
+    const { store, sync } = await pc(fetch);
     await sync.connect(input);
-    await sync.syncNow();
-    const reads = server.reads;
-    await sync.syncNow();
-    expect(server.reads).toBe(reads);
-
-    clock = new Date('2026-12-05T02:00:00');
-    expect((await sync.syncNow()).state).toBe('synced');
-    expect(server.reads).toBe(reads + 1);
-    await sync.syncNow();
-    expect(server.reads).toBe(reads + 1);
-
-    clock = new Date('2026-12-05T15:00:00');
     server.offline = true;
-    expect((await sync.syncNow()).state).toBe('waiting');
+    const mine = stay({ guestName: 'PC Guest' });
+    await store.dispatch({ type: 'stay.create', at, stay: mine, advance: null });
+    web({ type: 'stay.create', at, stay: stay({ guestName: 'Web Guest' }), advance: null });
     server.offline = false;
-    server.expireNext = true;
-    expect((await sync.syncNow()).state).toBe('synced');
-    expect(server.reads).toBe(reads + 2);
+    await sync.syncNow();
+    const snap = store.snapshot();
+    expect(snap.data.stays.map((x) => x.guestName)).toEqual(['Web Guest']);
+    expect(snap.save.dropped.join(' ')).toMatch(/Check-in of PC Guest was not kept: Room 101/);
+    expect(sync.status().pending).toBe(0);
+  });
+
+  it('drops an unsent change that no longer fits after website changes arrive', async () => {
+    const { server, fetch, web } = fakeSupabase();
+    const { store, sync } = await pc(fetch);
+    const s = stay();
+    await store.dispatch({ type: 'stay.create', at, stay: s, advance: null });
+    await sync.connect(input);
+    // The website bills the stay; the PC, offline, adds food to it.
+    web(checkoutOp(s.id, 'KHW-0001'));
+    server.offline = true;
+    await store.dispatch({ type: 'order.add', at, lines: [line(s.id, 'Tea', 2, 2000)] });
+    // It cannot send, but rebuilding with the website's checkout drops the food.
+    server.offline = false;
+    server.busy = true;
+    await sync.syncNow();
+    server.busy = false;
+    const st = await sync.syncNow();
+    expect(st.pending).toBe(0);
+    expect(store.snapshot().save.dropped.join(' ')).toMatch(/Food added .* was not kept/);
+    expect(store.snapshot().data.orders).toHaveLength(0);
+  });
+
+  it('a PC joining existing shared data takes it, after saving a copy of its own file', async () => {
+    const { server, fetch, web } = fakeSupabase();
+    const startData = pricedData();
+    startData.settings.hotelName = 'From the website';
+    server.log.push({
+      id: 1,
+      op_id: 'snap',
+      device: 'web',
+      op: { type: 'snapshot', at, data: startData },
+    });
+    web({ type: 'stay.create', at, stay: stay({ guestName: 'Online' }), advance: null });
+    const { store, sync } = await pc(fetch);
+    expect(await sync.connect(input)).toEqual({ ok: true });
+    expect(store.snapshot().data.settings.hotelName).toBe('From the website');
+    expect((await fileData()).stays.map((x) => x.guestName)).toEqual(['Online']);
+    const backups = await readdir(path.join(dir, 'backups'));
+    expect(backups).toContain('kinley-data-before-sharing-2026-12-04.xlsx');
+  });
+
+  it('refuses a log with no starting data', async () => {
+    const { fetch, web } = fakeSupabase();
+    web({ type: 'stay.create', at, stay: stay(), advance: null });
+    const { sync } = await pc(fetch);
+    const r = await sync.connect(input);
+    expect(r).toEqual({ ok: false, error: expect.stringMatching(/no starting point/) });
+    expect(sync.active()).toBe(false);
+  });
+
+  it('takes price edits made in Excel and shares them', async () => {
+    const { server, fetch } = fakeSupabase();
+    const { store, sync } = await pc(fetch);
+    await sync.connect(input);
+    const edited = await fileData();
+    Object.assign(pick(edited.menu, 0), { pricePaise: 12345 });
+    edited.stays.push(stay({ guestName: 'Typed in Excel' }));
+    await new Promise((r) => setTimeout(r, 20));
+    await writeFile(path.join(dir, WORKBOOK_NAME), await workbookToBuffer(edited));
+    await store.reload();
+    expect(store.snapshot().data.menu[0]?.pricePaise).toBe(12345);
+    expect(store.snapshot().data.stays).toHaveLength(0);
+    expect(store.snapshot().save.dropped.join(' ')).toMatch(/Edits made in Excel to Guests/);
+    await sync.syncNow();
+    expect(server.log.at(-1)?.op).toMatchObject({
+      type: 'menu.update',
+      patch: { pricePaise: 12345 },
+    });
+    // The same happens when the edit is found while saving a change.
+    const again = await fileData();
+    Object.assign(pick(again.menu, 1), { pricePaise: 777 });
+    await new Promise((r) => setTimeout(r, 20));
+    await writeFile(path.join(dir, WORKBOOK_NAME), await workbookToBuffer(again));
+    await store.dispatch({ type: 'stay.create', at, stay: stay(), advance: null });
+    expect(store.snapshot().data.menu[1]?.pricePaise).toBe(777);
+    expect(sync.status().pending).toBe(2);
   });
 
   it('signs in again when the session expires', async () => {
     const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+    const { store, sync } = await pc(fetch);
     await sync.connect(input);
-    await sync.syncNow();
-    data = run(data, { type: 'bill.cancel', at, billNo: 'KH-0001', reason: 'x' });
     server.expireNext = true;
-    expect((await sync.syncNow()).state).toBe('synced');
+    await store.dispatch({ type: 'stay.create', at, stay: stay(), advance: null });
+    expect(await sync.syncNow()).toMatchObject({ state: 'synced', pending: 0 });
     expect(server.logins).toBe(2);
-    expect(server.rows.get('KH-0001')?.status).toBe('cancelled');
   });
 
-  it('refuses wrong passwords, view-only accounts and a missing table without saving', async () => {
+  it('explains what is wrong when it cannot connect', async () => {
     const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+    const { sync } = await pc(fetch);
+    expect(await sync.connect({ ...input, url: 'nope' })).toMatchObject({ ok: false });
     expect(await sync.connect({ ...input, password: 'wrong' })).toEqual({
       ok: false,
-      error: 'Wrong email or password for the online copy.',
+      error: 'Wrong email or password for the website.',
     });
     server.role = 'viewer';
-    const viewer = await sync.connect(input);
-    expect(viewer.ok).toBe(false);
+    expect((await sync.connect(input)) as { error: string }).toMatchObject({
+      error: expect.stringMatching(/may not make changes/),
+    });
     server.role = 'sync';
     server.noTable = true;
-    const noTable = await sync.connect(input);
-    expect(!noTable.ok && noTable.error).toMatch(/table is missing/);
-    expect((await sync.connect({ ...input, url: 'nope' })).ok).toBe(false);
+    expect(await sync.connect(input)).toMatchObject({ error: expect.stringMatching(/missing/) });
+    server.noTable = false;
     server.offline = true;
-    expect((await sync.connect(input)).ok).toBe(false);
-    expect(sync.status().state).toBe('off');
-
-    const noKeyStore = make(fetch, { available: () => false });
-    expect((await noKeyStore.connect(input)).ok).toBe(false);
+    expect(await sync.connect(input)).toMatchObject({
+      error: expect.stringMatching(/No internet/),
+    });
+    const noVault = await pc(fetch, { available: () => false });
+    expect(await noVault.sync.connect(input)).toMatchObject({
+      error: expect.stringMatching(/safely/),
+    });
   });
 
-  it('asks for attention when the saved password cannot be read', async () => {
+  it('needs attention when the saved password cannot be read', async () => {
     const { fetch } = fakeSupabase();
-    await make(fetch).connect(input);
-    const broken = make(fetch, {
+    const first = await pc(fetch);
+    await first.sync.connect(input);
+    const broken = await pc(fetch, {
       decrypt: () => {
         throw new Error('DPAPI');
       },
     });
-    await broken.open();
-    const s = await broken.syncNow();
-    expect(s.state).toBe('error');
-    expect(s.message).toMatch(/Connect again/);
+    await broken.store.dispatch({ type: 'stay.create', at, stay: stay(), advance: null });
+    const st = await broken.sync.syncNow();
+    expect(st).toMatchObject({ state: 'error', pending: 1 });
+    expect(st.message).toMatch(/Connect again/);
   });
 
-  it('starts over when pointed at a different project, and forgets everything when turned off', async () => {
-    const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
-    await sync.connect(input);
-    await sync.syncNow();
-    await sync.connect({ ...input, url: 'https://other1234.supabase.co' });
-    expect(sync.status().pending).toBe(2);
-    await sync.syncNow();
-    expect(server.posts).toBeGreaterThanOrEqual(2);
-
-    expect((await sync.disconnect()).state).toBe('off');
-    const fresh = make(fetch);
-    expect((await fresh.open()).state).toBe('off');
-  });
-
-  it('ignores a damaged state file', async () => {
+  it('stops sharing on Turn off, and asks to connect again after the old one-way copy', async () => {
     const { fetch } = fakeSupabase();
-    await make(fetch).connect(input);
-    await writeFile(path.join(dir, STATE_FILE), '{not json');
-    const sync = make(fetch);
-    expect((await sync.open()).pending).toBe(2);
+    const { sync } = await pc(fetch);
+    await sync.connect(input);
+    expect((await sync.disconnect()).state).toBe('off');
+    expect(await readdir(dir)).not.toContain(STATE_FILE);
+    await writeFile(path.join(dir, CONFIG_FILE), JSON.stringify({ version: 1, url: input.url }));
+    await writeFile(path.join(dir, 'cloud-synced.json'), '{}');
+    const old = await pc(fetch);
+    expect(old.sync.status()).toMatchObject({
+      state: 'off',
+      message: expect.stringMatching(/Connect again/),
+    });
+    await old.sync.connect(input);
+    expect(await readdir(dir)).not.toContain('cloud-synced.json');
   });
 
-  it('runs once at a time and on a timer', async () => {
-    const { server, fetch } = fakeSupabase();
-    const sync = make(fetch);
-    await sync.open();
+  it('runs one sync at a time and on a timer', async () => {
+    const { fetch } = fakeSupabase();
+    const { sync } = await pc(fetch);
     await sync.connect(input);
-    const [a, b] = [sync.syncNow(), sync.syncNow()];
+    const a = sync.syncNow();
+    const b = sync.syncNow();
     expect(a).toBe(b);
     await a;
     sync.start(60_000);
     sync.kick();
-    await new Promise((r) => setTimeout(r, 30));
     sync.stop();
-    expect(server.rows.size).toBe(2);
-    expect(statuses.some((s) => s.state === 'syncing')).toBe(true);
-  });
-});
-
-describe('the web viewer helpers', () => {
-  it('makes search text safe for a PostgREST filter', () => {
-    expect(cleanSearch('  KH-0001 ')).toBe('KH-0001');
-    expect(cleanSearch('a,b.c(d)*%:"e\\')).toBe('a b c d e');
-    expect(cleanSearch('x'.repeat(60))).toHaveLength(40);
   });
 
-  it('sums a day of bills, leaving cancelled ones out', () => {
-    const data = run(billedData(), { type: 'bill.cancel', at, billNo: 'KH-0002', reason: 'x' });
-    const rows = data.bills.map((b) => ({ ...toCloudRow(data, b), synced_at: '' }));
-    const first = rows[0];
-    if (!first) throw new Error('no rows');
-    const walkIn = {
-      ...first,
-      bill_no: 'KH-0003',
-      payment_mode: '' as const,
-      paid_now_paise: 5000,
-    };
-    const s = cloudDaySummary([...rows, walkIn]);
-    expect(s.issued).toBe(2);
-    expect(s.cancelled).toBe(1);
-    expect(s.billedPaise).toBe((rows[0]?.total_paise ?? 0) * 2);
-    expect(s.paidByMode).toEqual({ cash: 505000 });
-    expect(s.paidPaise).toBe(505000);
-  });
-});
-
-describe('explaining Supabase errors', () => {
-  it('turns codes into plain sentences', () => {
-    expect(explain(404, '')).toMatch(/table is missing/);
-    expect(explain(403, '{"code":"42501"}')).toMatch(/not allowed/);
-    expect(explain(401, '{}')).toMatch(/publishable key/);
-    expect(explain(400, '{"message":"bad column"}')).toBe('Supabase error 400: bad column');
-    expect(explain(418, 'teapot')).toBe('Supabase error 418: teapot');
+  it('explains Supabase errors', () => {
+    expect(explain(404, '')).toMatch(/missing/);
+    expect(explain(400, '{"code":"PGRST202"}')).toMatch(/missing/);
+    expect(explain(403, '{}')).toMatch(/may not/);
+    expect(explain(401, '{}')).toMatch(/key/);
+    expect(explain(400, '{"message":"bad"}')).toBe('Supabase error 400: bad');
+    expect(explain(400, 'plain')).toBe('Supabase error 400: plain');
   });
 });

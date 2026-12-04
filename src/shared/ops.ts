@@ -43,7 +43,13 @@ export type StayPatch = Partial<
   >
 >;
 
-export type Op =
+/**
+ * Every op may carry `opId`, a unique id given when it is first made. Shared ops (see oplog.ts)
+ * are stored online under it, so sending the same op twice changes nothing.
+ */
+export type Op = OpBody & { opId?: string };
+
+type OpBody =
   | { type: 'settings.update'; at: Stamp; patch: Partial<Settings> }
   | { type: 'room.add'; at: Stamp; room: Room }
   | { type: 'room.update'; at: Stamp; number: string; patch: Partial<Omit<Room, 'number'>> }
@@ -65,6 +71,8 @@ export type Op =
       nightsOverride: number | null;
       discount: Discount | null;
       payment: Payment | null;
+      /** Fixed when the bill is first issued, so it never changes when ops are shared. */
+      billNo?: string;
     }
   | {
       type: 'walkin.issue';
@@ -76,8 +84,12 @@ export type Op =
       discount: Discount | null;
       payment: Payment | null;
       replacesBillNo: string;
+      /** Fixed when the bill is first issued, so it never changes when ops are shared. */
+      billNo?: string;
     }
-  | { type: 'bill.cancel'; at: Stamp; billNo: string; reason: string };
+  | { type: 'bill.cancel'; at: Stamp; billNo: string; reason: string }
+  /** The whole starting state of a shared log: the hotel PC's data when it was first shared. */
+  | { type: 'snapshot'; at: Stamp; data: AppData };
 
 function fail(message: string): never {
   throw new DomainError(message);
@@ -145,9 +157,50 @@ export function formatBillNo(prefix: string, seq: number): string {
   return `${prefix}-${seq.toString().padStart(4, '0')}`;
 }
 
-function nextBill(data: AppData): { seq: number; number: string } {
+/** Bills made on the website get their own series (KHW-0001…) so they never clash with the PC's. */
+export function webBillPrefix(settings: Settings): string {
+  return `${settings.billPrefix || 'KH'}W`;
+}
+
+const BILL_NO = /^([A-Z0-9]{1,7})-(\d{4,})$/;
+
+/** The next free number in a series: one more than the highest number used with that prefix. */
+export function nextBillNo(data: AppData, prefix: string): string {
+  let max = 0;
+  for (const b of data.bills) {
+    const m = BILL_NO.exec(b.number);
+    if (m && m[1] === prefix) max = Math.max(max, Number(m[2]));
+  }
+  return formatBillNo(prefix, max + 1);
+}
+
+/**
+ * The number for a new bill. An op that already carries one (shared ops) keeps it; otherwise the
+ * PC series continues. The PC series skips website numbers: KH-0007 follows KH-0006 even if
+ * KHW-0001 came in between.
+ */
+function nextBill(data: AppData, wanted: string | undefined): { seq: number; number: string } {
   const seq = data.bills.reduce((max, b) => Math.max(max, b.seq), 0) + 1;
-  return { seq, number: formatBillNo(data.settings.billPrefix || 'KH', seq) };
+  if (wanted === undefined) {
+    const prefix = data.settings.billPrefix || 'KH';
+    if (prefix === webBillPrefix(data.settings)) fail('Bill prefix is not valid');
+    return { seq, number: nextBillNo(data, prefix) };
+  }
+  if (!BILL_NO.test(wanted)) fail(`Bill number ${wanted} is not valid`);
+  if (data.bills.some((b) => b.number === wanted)) fail(`Bill number ${wanted} is already used`);
+  return { seq, number: wanted };
+}
+
+function assertSnapshot(d: AppData): AppData {
+  const ok =
+    typeof d === 'object' &&
+    d !== null &&
+    typeof d.settings === 'object' &&
+    ['rooms', 'menu', 'stays', 'orders', 'payments', 'bills'].every((k) =>
+      Array.isArray((d as unknown as Record<string, unknown>)[k]),
+    );
+  if (!ok) fail('The shared starting data is damaged');
+  return d;
 }
 
 export function applyOp(data: AppData, op: Op): AppData {
@@ -322,6 +375,9 @@ export function applyOp(data: AppData, op: Op): AppData {
 
     case 'bill.cancel':
       return cancelBill(data, op);
+
+    case 'snapshot':
+      return assertSnapshot(op.data);
   }
 }
 
@@ -339,7 +395,7 @@ function checkout(data: AppData, op: Extract<Op, { type: 'checkout' }>): AppData
   }
   const lines = toBillLines(data.orders.filter((o) => o.stayId === stay.id));
   const paidBefore = sumPayments(data.payments.filter((p) => p.stayId === stay.id));
-  const { seq, number } = nextBill(data);
+  const { seq, number } = nextBill(data, op.billNo);
   const payments = data.payments.slice();
   let paidNow = 0;
   if (op.payment) {
@@ -416,7 +472,7 @@ function checkout(data: AppData, op: Extract<Op, { type: 'checkout' }>): AppData
 function issueWalkIn(data: AppData, op: Extract<Op, { type: 'walkin.issue' }>): AppData {
   assertLines(op.lines);
   if (op.lines.some((l) => l.stayId)) fail('Walk-in items cannot belong to a room');
-  const { seq, number } = nextBill(data);
+  const { seq, number } = nextBill(data, op.billNo);
   const date = op.at.slice(0, 10);
   const filled = op.lines.map((l) => ({ ...l, billNo: number, date: l.date || date }));
   const lines = toBillLines(filled);

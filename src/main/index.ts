@@ -19,8 +19,8 @@ function dataDir(): string {
 
 /**
  * The window is fully offline: it may load only the bundled app files (and the dev server).
- * The one exception to "nothing leaves the machine" is the optional online copy of bills, which the
- * main process uploads (CloudSync) only after the owner connects it in Settings.
+ * The one exception to "nothing leaves the machine" is the optional sharing with the website,
+ * which the main process does (CloudSync) only after the owner connects it in Settings.
  */
 function lockDownNetwork(): void {
   const allowed = (url: string): boolean =>
@@ -88,10 +88,6 @@ async function main(): Promise<void> {
     fs: nodeFs,
     onSaveState: (s) => win?.webContents.send('save:state', s),
   });
-  await store.open();
-  if (SAMPLE_PDF) {
-    for (const op of buildSampleData()) await store.dispatch(op);
-  }
 
   const cloud = new CloudSync({
     dir: store.dir,
@@ -102,11 +98,25 @@ async function main(): Promise<void> {
       encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
       decrypt: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
     },
-    getData: () => store.snapshot().data,
+    store: {
+      exclusive: (fn) => store.exclusive(fn),
+      adopt: async (rebuild) => {
+        const snapshot = await store.adopt(rebuild);
+        win?.webContents.send('data:changed', snapshot);
+      },
+      report: (notes) => store.report(notes),
+      backupTo: (name) => store.backupTo(name),
+    },
     onStatus: (s) => win?.webContents.send('cloud:status', s),
   });
-  await cloud.open();
-  if (!SAMPLE_PDF) cloud.start();
+  await store.open();
+  if (SAMPLE_PDF) {
+    for (const op of buildSampleData()) await store.dispatch(op);
+  } else {
+    await cloud.open();
+    store.share = cloud;
+    cloud.start();
+  }
 
   win = createWindow();
   registerIpc({ store, cloud, getWindow: () => win, samplePdfPath: SAMPLE_PDF });

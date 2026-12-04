@@ -26,7 +26,13 @@ export interface Snapshot {
 export type DispatchResult = { ok: true; snapshot: Snapshot } | { ok: false; error: string };
 
 export interface KinleyApi {
+  /** 'web' is the website (Supabase); 'desktop' the Windows app. */
+  platform: 'desktop' | 'web';
+  /** The signed-in account on the website. */
+  account?: { email: string; signOut(): Promise<void> };
   load(): Promise<Snapshot>;
+  /** The data changed from elsewhere (the other side of the shared log). */
+  onData(cb: (s: Snapshot) => void): () => void;
   dispatch(op: Op): Promise<DispatchResult>;
   retrySave(force: boolean): Promise<Snapshot>;
   reload(): Promise<Snapshot>;
@@ -36,7 +42,7 @@ export interface KinleyApi {
   openDataFolder(): Promise<void>;
   backupNow(): Promise<{ ok: boolean; path?: string; error?: string }>;
   sampleReady(): void;
-  /** Online copy of bills (Supabase). Off until the owner connects it in Settings. */
+  /** Sharing with the website (Supabase). Off until the owner connects it in Settings. */
   cloudStatus(): Promise<CloudStatus>;
   cloudConnect(input: CloudConnectInput): Promise<{ ok: true } | { ok: false; error: string }>;
   cloudDisconnect(): Promise<CloudStatus>;

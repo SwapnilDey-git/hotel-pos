@@ -1,33 +1,30 @@
 /**
- * Copies issued and cancelled bills to the owner's Supabase project, one way, in the background.
+ * Shares the hotel PC's data with the website through the owner's Supabase project, both ways.
+ * How the two sides stay in step is explained in src/shared/oplog.ts.
  *
- * - The workbook stays the master copy. Billing never waits on the internet: a failed upload only
- *   leaves the bill "pending" and it is retried later.
- * - What was uploaded is remembered per bill as a fingerprint in `cloud-synced.json`, so an upload is
- *   idempotent and a cancelled bill is sent again with its new status.
+ * - Billing never waits on the internet. Each change is applied and saved to Excel at once, and
+ *   also queued in an outbox (`cloud-share.json`). The outbox is sent when the internet is there.
+ * - Every half minute (and soon after each change) the PC sends its outbox and reads new ops from
+ *   the log. When ops from the website arrive, or one of ours was refused, the data is rebuilt
+ *   from the log plus whatever is still in the outbox, and written to Excel.
  * - The sign-in password is stored encrypted with the OS key store (Windows DPAPI via safeStorage).
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import {
-  checkConnectInput,
-  rowsToSync,
-  type CloudBillRow,
-  type CloudConnectInput,
-  type CloudStatus,
-} from '@shared/cloud';
-import { localStamp } from '@shared/dates';
+import { checkConnectInput, type CloudConnectInput, type CloudStatus } from '@shared/cloud';
+import { localDate, localStamp } from '@shared/dates';
+import { fold, keepPrivate, shareable, shareableData, type LogRow } from '@shared/oplog';
+import { replay, type Op } from '@shared/ops';
 import type { AppData } from '@shared/types';
 import { writeAtomic } from '../store/atomic';
 import type { Fs } from '../store/fsx';
+import { describeOp, type ShareHook } from '../store/repository';
 
 export const CONFIG_FILE = 'cloud.json';
-export const STATE_FILE = 'cloud-synced.json';
-const BATCH = 100;
-/**
- * Supabase pauses free projects that see too little database activity in a week. When no bill
- * has gone up for this long, one tiny read keeps the project awake (see docs/online-copy.md).
- */
-export const HEARTBEAT_MS = 12 * 3600_000;
+export const STATE_FILE = 'cloud-share.json';
+/** File from the earlier one-way bill copy; removed when sharing is set up. */
+const OLD_FILES = ['cloud-synced.json'];
+const PAGE = 500;
 
 export interface Secrets {
   available(): boolean;
@@ -45,6 +42,16 @@ export type HttpFetch = (
   init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<HttpResponse>;
 
+/** What sync needs from the Store. */
+export interface StoreLink {
+  /** Run `fn` while no change is half-done, with the current data. */
+  exclusive<T>(fn: (data: AppData) => Promise<T>): Promise<T>;
+  adopt(rebuild: (current: AppData) => AppData): Promise<unknown>;
+  report(notes: string[]): void;
+  /** Save a copy of the workbook into the backups folder under this name. */
+  backupTo(name: string): Promise<void>;
+}
+
 interface ConfigFile {
   version: 1;
   url: string;
@@ -54,9 +61,14 @@ interface ConfigFile {
 }
 
 interface StateFile {
-  version: 1;
+  version: 2;
   url: string;
-  synced: Record<string, string>;
+  /** Last log number applied to `shared`. */
+  cursor: number;
+  /** The data as the shared log says, without this PC's unsent changes. */
+  shared: AppData | null;
+  /** Changes made here, not yet seen back in the log, in the order they were made. */
+  outbox: Op[];
   lastSyncedAt: string;
 }
 
@@ -76,7 +88,7 @@ interface Options {
   fs: Fs;
   fetch: HttpFetch;
   secrets: Secrets;
-  getData: () => AppData;
+  store: StoreLink;
   onStatus: (s: CloudStatus) => void;
   now?: () => Date;
   timeoutMs?: number;
@@ -92,12 +104,19 @@ const OFF: CloudStatus = {
   message: '',
 };
 
-export class CloudSync {
+const emptyState = (url: string): StateFile => ({
+  version: 2,
+  url,
+  cursor: 0,
+  shared: null,
+  outbox: [],
+  lastSyncedAt: '',
+});
+
+export class CloudSync implements ShareHook {
   private config: ConfigFile | null = null;
-  private sync: StateFile = { version: 1, url: '', synced: {}, lastSyncedAt: '' };
+  private state: StateFile = emptyState('');
   private token: { value: string; expiresAt: number } | null = null;
-  /** When Supabase last answered us (ms), for the heartbeat. */
-  private lastContact = 0;
   private current: CloudStatus = OFF;
   private running: Promise<CloudStatus> | null = null;
   private again = false;
@@ -115,101 +134,165 @@ export class CloudSync {
   }
 
   private set(patch: Partial<CloudStatus>): CloudStatus {
-    this.current = { ...this.current, ...patch };
+    this.current = { ...this.current, ...patch, pending: this.state.outbox.length };
     this.o.onStatus(this.current);
     return this.current;
   }
 
-  private pendingCount(): number {
-    return rowsToSync(this.o.getData(), this.sync.synced).length;
+  // ShareHook: the Store calls these for every change made on this PC.
+  active(): boolean {
+    return this.config !== null && this.state.shared !== null;
+  }
+
+  async record(op: Op): Promise<void> {
+    this.state.outbox.push(shareable({ ...op, opId: op.opId ?? randomUUID() }));
+    await this.saveState();
+    this.set({});
+    this.kick();
   }
 
   async open(): Promise<CloudStatus> {
     this.config = await this.readJson<ConfigFile>(CONFIG_FILE);
     const state = await this.readJson<StateFile>(STATE_FILE);
-    if (state && this.config && state.url === this.config.url) this.sync = state;
     if (!this.config) return this.set(OFF);
+    if (state?.version === 2 && state.url === this.config.url && state.shared) {
+      this.state = state;
+      return this.set({
+        state: 'waiting',
+        url: this.config.url,
+        email: this.config.email,
+        lastSyncedAt: this.state.lastSyncedAt,
+        message: '',
+      });
+    }
+    // Settings from the earlier one-way copy of bills: sharing must be set up again.
+    this.config = null;
     return this.set({
-      state: 'waiting',
-      url: this.config.url,
-      email: this.config.email,
-      pending: this.pendingCount(),
-      lastSyncedAt: this.sync.lastSyncedAt,
-      message: '',
+      ...OFF,
+      message: 'Connect again to share with the website (the app was updated).',
     });
   }
 
-  /** Check the details really work (sign in, table there, account may write) before saving them. */
+  /**
+   * Check the details work, then start sharing. If the website has no data yet, this PC's data
+   * becomes the starting point. If it has (the website was started first, or this is a new PC),
+   * this PC takes the shared data, after saving a copy of its own file in backups.
+   */
   async connect(input: CloudConnectInput): Promise<{ ok: true } | { ok: false; error: string }> {
     const { value, error } = checkConnectInput(input);
     if (error) return { ok: false, error };
     if (!this.o.secrets.available())
       return { ok: false, error: 'This computer cannot store the password safely.' };
-    try {
-      const token = await this.signIn(value.url, value.publishableKey, value.email, value.password);
-      const role = await this.request(value.url, value.publishableKey, token.value, {
-        method: 'GET',
-        path: '/rest/v1/app_users?select=role',
-      });
-      const roles = JSON.parse(role) as { role?: string }[];
-      if (!roles.some((r) => r.role === 'sync'))
-        return {
-          ok: false,
-          error:
-            'This account is not allowed to upload bills. Use the front-desk (sync) account from the setup guide.',
-        };
-      await this.request(value.url, value.publishableKey, token.value, {
-        method: 'GET',
-        path: '/rest/v1/bills?select=bill_no&limit=1',
-      });
-      this.token = token;
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
     const config: ConfigFile = {
       version: 1,
       url: value.url,
       publishableKey: value.publishableKey,
       email: value.email,
-      passwordSealed: this.o.secrets.encrypt(value.password),
+      passwordSealed: '',
     };
-    await this.writeJson(CONFIG_FILE, config);
-    if (this.sync.url !== config.url)
-      this.sync = { version: 1, url: config.url, synced: {}, lastSyncedAt: '' };
-    this.config = config;
-    this.set({
-      state: 'waiting',
-      url: config.url,
-      email: config.email,
-      pending: this.pendingCount(),
-      lastSyncedAt: this.sync.lastSyncedAt,
-      message: '',
-    });
-    void this.syncNow();
-    return { ok: true };
-  }
-
-  /** Stop copying. Bills already online stay there; nothing is deleted. */
-  async disconnect(): Promise<CloudStatus> {
-    this.config = null;
-    this.token = null;
-    for (const f of [CONFIG_FILE, STATE_FILE]) {
+    try {
+      this.token = await this.signIn(value.url, value.publishableKey, value.email, value.password);
+      const roles = JSON.parse(await this.get(config, '/rest/v1/app_users?select=role')) as {
+        role?: string;
+      }[];
+      if (!roles.some((r) => r.role === 'sync' || r.role === 'staff'))
+        return {
+          ok: false,
+          error:
+            'This account may not make changes. Use the front-desk (sync) account from the setup guide.',
+        };
+      const first = JSON.parse(
+        await this.get(config, '/rest/v1/ops?select=id&order=id&limit=1'),
+      ) as { id: number }[];
+      config.passwordSealed = this.o.secrets.encrypt(value.password);
+      if (first.length === 0) await this.startShared(config);
+      else await this.joinShared(config);
+    } catch (e) {
+      this.config = null;
+      this.state = emptyState('');
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    for (const f of OLD_FILES) {
       const p = path.join(this.o.dir, f);
       if (await this.o.fs.exists(p)) await this.o.fs.unlink(p);
     }
-    this.sync = { version: 1, url: '', synced: {}, lastSyncedAt: '' };
+    this.set({
+      state: 'synced',
+      url: config.url,
+      email: config.email,
+      lastSyncedAt: this.state.lastSyncedAt,
+      message: '',
+    });
+    return { ok: true };
+  }
+
+  /** No shared data yet: this PC's data is the starting point. */
+  private async startShared(config: ConfigFile): Promise<void> {
+    await this.o.store.exclusive(async (data) => {
+      const snapshot: Op = {
+        type: 'snapshot',
+        at: localStamp(this.now),
+        data: shareableData(data),
+        opId: randomUUID(),
+      };
+      const id = await this.append(config, snapshot);
+      this.state = {
+        version: 2,
+        url: config.url,
+        cursor: id,
+        shared: snapshot.data,
+        outbox: [],
+        lastSyncedAt: localStamp(this.now),
+      };
+      // From here on every change made on this PC is recorded for sending.
+      this.config = config;
+      await this.saveState();
+      await this.writeJson(CONFIG_FILE, config);
+    });
+  }
+
+  /** Shared data exists: take it, keeping a copy of this PC's own file. */
+  private async joinShared(config: ConfigFile): Promise<void> {
+    const rows = await this.pullAll(config, 0);
+    const { data, cursor } = fold(null, 0, rows);
+    if (!data) throw new SyncError('The shared data online has no starting point.', false);
+    await this.o.store.backupTo(`kinley-data-before-sharing-${localDate(this.now)}.xlsx`);
+    await this.o.store.exclusive(async () => {
+      this.state = {
+        version: 2,
+        url: config.url,
+        cursor,
+        shared: data,
+        outbox: [],
+        lastSyncedAt: localStamp(this.now),
+      };
+      this.config = config;
+      await this.saveState();
+      await this.writeJson(CONFIG_FILE, config);
+    });
+    await this.rebuild();
+  }
+
+  /** Stop sharing. This PC keeps its data; changes not yet sent stay only here. */
+  async disconnect(): Promise<CloudStatus> {
+    this.config = null;
+    this.token = null;
+    for (const f of [CONFIG_FILE, STATE_FILE, ...OLD_FILES]) {
+      const p = path.join(this.o.dir, f);
+      if (await this.o.fs.exists(p)) await this.o.fs.unlink(p);
+    }
+    this.state = emptyState('');
     return this.set(OFF);
   }
 
-  /** Data changed: copy soon, but let a burst of changes settle first. */
+  /** Data changed: send soon, but let a burst of changes settle first. */
   kick(): void {
     if (!this.config) return;
-    this.set({ pending: this.pendingCount() });
     if (this.debounce) clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => void this.syncNow(), this.o.debounceMs ?? 2000);
+    this.debounce = setTimeout(() => void this.syncNow(), this.o.debounceMs ?? 1500);
   }
 
-  start(everyMs = 120_000): void {
+  start(everyMs = 30_000): void {
     this.stop();
     this.interval = setInterval(() => void this.syncNow(), everyMs);
     void this.syncNow();
@@ -222,7 +305,7 @@ export class CloudSync {
     this.debounce = null;
   }
 
-  /** Upload whatever is pending. Only one run at a time; a call during a run queues one more. */
+  /** Send and receive. Only one run at a time; a call during a run queues one more. */
   syncNow(): Promise<CloudStatus> {
     if (this.running) {
       this.again = true;
@@ -240,59 +323,94 @@ export class CloudSync {
 
   private async run(): Promise<CloudStatus> {
     const config = this.config;
-    if (!config) return this.set(OFF);
-    const pending = rowsToSync(this.o.getData(), this.sync.synced);
-    const quiet = this.now.getTime() - this.lastContact >= HEARTBEAT_MS;
-    if (pending.length === 0 && !quiet)
-      return this.set({ state: 'synced', pending: 0, message: '' });
-    if (pending.length > 0) this.set({ state: 'syncing', pending: pending.length, message: '' });
+    if (!config || !this.state.shared) return this.set(OFF);
+    if (this.state.outbox.length > 0) this.set({ state: 'syncing', message: '' });
     try {
-      if (pending.length === 0) {
-        await this.withSession(config, (token) =>
-          this.request(config.url, config.publishableKey, token, {
-            method: 'GET',
-            path: '/rest/v1/bills?select=bill_no&limit=1',
-          }),
-        );
-        this.lastContact = this.now.getTime();
-        return this.set({ state: 'synced', pending: 0, message: '' });
+      for (const op of this.state.outbox.slice()) await this.append(config, op);
+      const rows = await this.pullAll(config, this.state.cursor);
+      if (this.config !== config) return this.current;
+      const mine = new Map(this.state.outbox.map((op) => [op.opId ?? '', op]));
+      const { data, cursor, rejected } = fold(this.state.shared, this.state.cursor, rows);
+      const notes: string[] = [];
+      let fromWebsite = 0;
+      for (const row of rows) {
+        const own = mine.get(row.op_id);
+        if (!own) fromWebsite++;
+        const reason = rejected.get(row.op_id);
+        if (own && reason) notes.push(`${describeOp(own)} was not kept: ${reason}`);
       }
-      for (let i = 0; i < pending.length; i += BATCH) {
-        const batch = pending.slice(i, i + BATCH);
-        await this.upsert(
-          config,
-          batch.map((p) => p.row),
-        );
-        for (const p of batch) this.sync.synced[p.row.bill_no] = p.fp;
-        this.sync.lastSyncedAt = localStamp(this.now);
-        await this.writeJson(STATE_FILE, this.sync);
-      }
-      this.lastContact = this.now.getTime();
-      return this.set({
-        state: 'synced',
-        pending: this.pendingCount(),
-        lastSyncedAt: this.sync.lastSyncedAt,
-        message: '',
-      });
+      const seen = new Set(rows.map((r) => r.op_id));
+      this.state.outbox = this.state.outbox.filter((op) => !seen.has(op.opId ?? ''));
+      this.state.shared = data;
+      this.state.cursor = cursor;
+      this.state.lastSyncedAt = localStamp(this.now);
+      await this.saveState();
+      this.o.store.report(notes);
+      if (fromWebsite > 0 || notes.length > 0) await this.rebuild();
+      return this.set({ state: 'synced', lastSyncedAt: this.state.lastSyncedAt, message: '' });
     } catch (e) {
       const err = e instanceof SyncError ? e : new SyncError(String(e), true);
       return this.set({
         state: err.retry ? 'waiting' : 'error',
-        pending: this.pendingCount(),
-        lastSyncedAt: this.sync.lastSyncedAt,
+        lastSyncedAt: this.state.lastSyncedAt,
         message: err.message,
       });
     }
   }
 
-  private async upsert(config: ConfigFile, rows: CloudBillRow[]): Promise<void> {
-    await this.withSession(config, (token) =>
+  /**
+   * Make this PC's data = the shared data + its own unsent changes (+ its private ID numbers).
+   * An unsent change that no longer fits is dropped from the outbox and reported.
+   */
+  private async rebuild(): Promise<void> {
+    const notes: string[] = [];
+    await this.o.store.adopt((current) => {
+      const shared = this.state.shared;
+      if (!shared) return current;
+      const { data, rejected } = replay(shared, this.state.outbox);
+      if (rejected.length > 0) {
+        const dropped = new Set(rejected.map((r) => r.op));
+        this.state.outbox = this.state.outbox.filter((op) => !dropped.has(op));
+        for (const r of rejected) notes.push(`${describeOp(r.op)} was not kept: ${r.reason}`);
+      }
+      return keepPrivate(data, current);
+    });
+    if (notes.length > 0) {
+      this.o.store.report(notes);
+      await this.saveState();
+    }
+  }
+
+  private async append(config: ConfigFile, op: Op): Promise<number> {
+    const text = await this.withSession(config, (token) =>
       this.request(config.url, config.publishableKey, token, {
         method: 'POST',
-        path: '/rest/v1/bills?on_conflict=bill_no',
-        body: JSON.stringify(rows),
-        prefer: 'resolution=merge-duplicates,return=minimal',
+        path: '/rest/v1/rpc/append_op',
+        body: JSON.stringify({ p_op_id: op.opId, p_device: 'pc', p_op: op }),
       }),
+    );
+    return Number(JSON.parse(text));
+  }
+
+  private async pullAll(config: ConfigFile, after: number): Promise<LogRow[]> {
+    const rows: LogRow[] = [];
+    for (;;) {
+      const page = JSON.parse(
+        await this.get(
+          config,
+          `/rest/v1/ops?select=id,op_id,op&id=gt.${after}&order=id&limit=${PAGE}`,
+        ),
+      ) as LogRow[];
+      rows.push(...page);
+      const last = page[page.length - 1];
+      if (page.length < PAGE || !last) return rows;
+      after = last.id;
+    }
+  }
+
+  private get(config: ConfigFile, p: string): Promise<string> {
+    return this.withSession(config, (token) =>
+      this.request(config.url, config.publishableKey, token, { method: 'GET', path: p }),
     );
   }
 
@@ -304,7 +422,7 @@ export class CloudSync {
     try {
       return await send(await this.accessToken(config));
     } catch (e) {
-      if (e instanceof SyncError && e.status === 401) {
+      if (e instanceof SyncError && e.status === 401 && config.passwordSealed) {
         this.token = null;
         return send(await this.accessToken(config));
       }
@@ -342,7 +460,7 @@ export class CloudSync {
       });
     } catch (e) {
       if (e instanceof SyncError && (e.status === 400 || e.status === 401))
-        throw new SyncError('Wrong email or password for the online copy.', false, e.status);
+        throw new SyncError('Wrong email or password for the website.', false, e.status);
       throw e;
     }
     const body = JSON.parse(text) as { access_token?: string; expires_in?: number };
@@ -357,11 +475,10 @@ export class CloudSync {
     url: string,
     key: string,
     token: string,
-    r: { method: string; path: string; body?: string; prefer?: string },
+    r: { method: string; path: string; body?: string },
   ): Promise<string> {
     const headers: Record<string, string> = { apikey: key, 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    if (r.prefer) headers.Prefer = r.prefer;
     let res: HttpResponse;
     try {
       res = await this.o.fetch(`${url}${r.path}`, {
@@ -371,13 +488,20 @@ export class CloudSync {
         signal: AbortSignal.timeout(this.o.timeoutMs ?? 20_000),
       });
     } catch {
-      throw new SyncError('No internet connection. Bills will be copied when it is back.', true);
+      throw new SyncError(
+        'No internet connection. Changes are kept and sent when it is back.',
+        true,
+      );
     }
     const text = await res.text();
     if (res.ok) return text;
     if (res.status >= 500 || res.status === 429)
       throw new SyncError('Supabase is busy or paused. Will try again.', true, res.status);
     throw new SyncError(explain(res.status, text), false, res.status);
+  }
+
+  private saveState(): Promise<void> {
+    return this.writeJson(STATE_FILE, this.state);
   }
 
   private async readJson<T>(name: string): Promise<T | null> {
@@ -391,11 +515,7 @@ export class CloudSync {
   }
 
   private async writeJson(name: string, value: unknown): Promise<void> {
-    await writeAtomic(
-      this.o.fs,
-      path.join(this.o.dir, name),
-      Buffer.from(JSON.stringify(value, null, 2)),
-    );
+    await writeAtomic(this.o.fs, path.join(this.o.dir, name), Buffer.from(JSON.stringify(value)));
   }
 }
 
@@ -408,10 +528,10 @@ export function explain(status: number, text: string): string {
     /* not JSON */
   }
   const detail = body.message ?? body.msg ?? body.error_description ?? text.slice(0, 200);
-  if (body.code === '42P01' || body.code === 'PGRST205' || status === 404)
-    return 'The bills table is missing. Run the setup SQL from docs/online-copy.md.';
+  if (['42P01', 'PGRST205', 'PGRST202'].includes(body.code ?? '') || status === 404)
+    return 'The shared tables are missing. Run the setup SQL from docs/online-copy.md.';
   if (body.code === '42501' || status === 403)
-    return 'This account is not allowed to upload bills. Check the app_users table.';
+    return 'This account may not make changes. Check the app_users table.';
   if (status === 401) return 'Supabase refused the key or session. Check the publishable key.';
   return `Supabase error ${status}: ${detail}`;
 }

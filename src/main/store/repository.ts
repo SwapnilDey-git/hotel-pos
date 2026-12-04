@@ -11,6 +11,7 @@
 import path from 'node:path';
 import { localDate, localStamp } from '@shared/dates';
 import { applyOp, replay, type Op } from '@shared/ops';
+import { excelEditsToOps, keepPrivate, withBillNo } from '@shared/oplog';
 import { seedData } from '@shared/seed';
 import type { AppData } from '@shared/types';
 import type { SaveState, Snapshot } from '@shared/api';
@@ -29,6 +30,14 @@ export interface StoreOptions {
   fs: Fs;
   now?: () => Date;
   onSaveState?: (s: SaveState) => void;
+  /** Set while the data is shared with the website (see main/cloud/sync.ts). */
+  share?: ShareHook;
+}
+
+export interface ShareHook {
+  active(): boolean;
+  /** Queue an op for sending. Called, and awaited, before the op is written to the journal. */
+  record(op: Op): Promise<void>;
 }
 
 export class Store {
@@ -54,12 +63,18 @@ export class Store {
   };
   private loadError = '';
   private chain: Promise<void> = Promise.resolve();
+  /** Serialises changes to `data` (dispatch and adopt) so neither sees a half-applied state. */
+  private changes: Promise<unknown> = Promise.resolve();
+  /** Data was replaced from the shared log and must be written even with no pending ops. */
+  private dirty = false;
+  share: ShareHook | undefined;
 
   constructor(opts: StoreOptions) {
     this.dir = opts.dir;
     this.fs = opts.fs;
     this.now = opts.now ?? (() => new Date());
     this.onSaveState = opts.onSaveState ?? (() => undefined);
+    this.share = opts.share;
     this.workbookPath = path.join(opts.dir, WORKBOOK_NAME);
     this.journalPath = path.join(opts.dir, 'pending-changes.journal');
     this.backupDir = path.join(opts.dir, 'backups');
@@ -113,12 +128,56 @@ export class Store {
       throw new Error(
         'The data file could not be read, so changes are switched off until it is fixed.',
       );
-    const next = applyOp(this.data, op);
-    await appendJournal(this.fs, this.journalPath, op);
-    this.data = next;
-    this.pending.push(op);
+    await this.serial(async () => {
+      const next = applyOp(this.data, op);
+      const fixed = withBillNo(op, this.data, next);
+      // Queued for sharing first: if the PC stops right after, the op still reaches the website,
+      // and comes back to this PC from there.
+      if (this.share?.active()) await this.share.record(fixed);
+      await appendJournal(this.fs, this.journalPath, fixed);
+      this.data = next;
+      this.pending.push(fixed);
+    });
     await this.flush(false);
     return this.snapshot();
+  }
+
+  /**
+   * Replace the data with a version rebuilt from the shared log. `rebuild` gets the current data
+   * and runs only when no other change is half-done.
+   */
+  async adopt(rebuild: (current: AppData) => AppData): Promise<Snapshot> {
+    if (this.loadError) return this.snapshot();
+    await this.serial(async () => {
+      this.data = rebuild(this.data);
+      this.dirty = true;
+    });
+    await this.flush(false);
+    return this.snapshot();
+  }
+
+  /** Run `fn` with the current data while no other change is half-done. */
+  exclusive<T>(fn: (data: AppData) => Promise<T>): Promise<T> {
+    return this.serial(() => fn(this.data));
+  }
+
+  /** Save a copy of the workbook in the backups folder (before the PC takes shared data). */
+  async backupTo(name: string): Promise<void> {
+    await this.flush(false);
+    if (!(await this.fs.exists(this.workbookPath))) return;
+    await this.fs.mkdir(this.backupDir);
+    await this.fs.copyFile(this.workbookPath, path.join(this.backupDir, name));
+  }
+
+  /** Add a note to the list of changes that could not be kept. */
+  report(notes: string[]): void {
+    if (notes.length > 0) this.setSave({ dropped: [...this.save.dropped, ...notes] });
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.changes.then(fn);
+    this.changes = run.catch(() => undefined);
+    return run;
   }
 
   /** Try saving again. `force` ignores an Excel owner-lock file that may be left over from a crash. */
@@ -135,7 +194,14 @@ export class Store {
 
   /** Re-read the workbook (e.g. after the owner edited prices in Excel). */
   async reload(): Promise<Snapshot> {
-    return this.open();
+    if (!this.share?.active()) return this.open();
+    // Shared: the file is not the truth, but price/room edits made in it are taken as changes.
+    if (this.lastMtime !== (await this.fs.mtimeMs(this.workbookPath))) {
+      await this.serial(() => this.takeExcelEdits());
+      this.dirty = true;
+      await this.flush(false);
+    }
+    return this.snapshot();
   }
 
   /** Copy the workbook to a destination of the user's choice (USB stick). */
@@ -152,7 +218,7 @@ export class Store {
 
   private async doFlush(force: boolean): Promise<void> {
     if (this.loadError) return;
-    if (this.pending.length === 0 && this.lastMtime !== null) {
+    if (this.pending.length === 0 && !this.dirty && this.lastMtime !== null) {
       this.setSave({ status: 'saved', message: '' });
       return;
     }
@@ -163,7 +229,9 @@ export class Store {
         return;
       }
       const mtime = await this.fs.mtimeMs(this.workbookPath);
-      if (mtime !== null && mtime !== this.lastMtime) {
+      if (mtime !== null && mtime !== this.lastMtime && this.share?.active()) {
+        await this.serial(() => this.takeExcelEdits());
+      } else if (mtime !== null && mtime !== this.lastMtime) {
         // Someone saved the workbook outside the app. Their version is the new base.
         await this.readBase();
         const { data, rejected } = replay(this.base, this.pending);
@@ -182,6 +250,7 @@ export class Store {
       this.lastMtime = await this.fs.mtimeMs(this.workbookPath);
       this.base = this.data;
       this.pending = [];
+      this.dirty = false;
       await clearJournal(this.fs, this.journalPath);
       this.setSave({ status: 'saved', message: '', lastSavedAt: localStamp(this.now()) });
     } catch (e) {
@@ -191,6 +260,33 @@ export class Store {
         this.setSave({ status: 'error', message: `Could not save: ${errorMessage(e)}` });
       }
     }
+  }
+
+  /**
+   * While shared, the shared log is the truth, not the file. Edits the owner made in Excel to
+   * prices, rooms and hotel details become ops (so the website gets them); other edits are
+   * listed as not used.
+   */
+  private async takeExcelEdits(): Promise<void> {
+    const written = this.base;
+    await this.readBase();
+    const excel = this.base;
+    const { ops, ignored } = excelEditsToOps(written, excel, localStamp(this.now()));
+    const notes: string[] = [];
+    for (const op of ops) {
+      try {
+        this.data = applyOp(this.data, op);
+        await this.share?.record(op);
+      } catch (e) {
+        notes.push(`Excel edit (${describeOp(op)}): ${errorMessage(e)}`);
+      }
+    }
+    this.data = keepPrivate(this.data, excel);
+    if (ignored.length > 0)
+      notes.push(
+        `Edits made in Excel to ${ignored.join(', ')} were not used, because the data is shared with the website. Make those changes in the app.`,
+      );
+    this.report(notes);
   }
 
   private async readBase(): Promise<void> {

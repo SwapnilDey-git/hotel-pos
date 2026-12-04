@@ -1,9 +1,15 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { KinleyApi, SaveState } from '../shared/api';
+import type { KinleyApi, SaveState, Snapshot } from '../shared/api';
 import type { CloudStatus } from '../shared/cloud';
 
 const api: KinleyApi = {
+  platform: 'desktop',
   load: () => ipcRenderer.invoke('data:load'),
+  onData: (cb) => {
+    const listener = (_e: IpcRendererEvent, s: Snapshot): void => cb(s);
+    ipcRenderer.on('data:changed', listener);
+    return () => ipcRenderer.removeListener('data:changed', listener);
+  },
   dispatch: (op) => ipcRenderer.invoke('data:dispatch', op),
   retrySave: (force) => ipcRenderer.invoke('save:retry', force),
   reload: () => ipcRenderer.invoke('data:reload'),
