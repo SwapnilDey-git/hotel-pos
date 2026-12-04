@@ -27,7 +27,8 @@ Setting it up takes about 20 minutes, once.
 
 1. In the project, open **SQL Editor → New query**.
 2. Paste everything from `supabase/migrations/20261205000000_bills.sql` and click **Run**.
-   It is safe to run again.
+3. New query again: paste `supabase/migrations/20261205010000_keepalive.sql` and click **Run**.
+   Both are safe to run again.
 
 ## 3. Close sign-ups and make two accounts
 
@@ -72,6 +73,12 @@ works. Vercel is set up already (`vercel.json`):
    - `VITE_SUPABASE_URL`: the Project URL
    - `VITE_SUPABASE_PUBLISHABLE_KEY`: the publishable key
 3. Click **Deploy**. Open the address Vercel gives you, and sign in with the **owner** account.
+4. Nothing else to set up for the daily check-in: `vercel.json` adds a Vercel Cron job that calls
+   `/api/keepalive` once a day (08:00 IST). It runs one tiny query (`keepalive()`, which reads no
+   data), so Supabase sees activity even when the hotel PC is off.
+
+On any bill, **Download PDF** saves an A4 PDF straight to the phone or computer, and **Print** opens
+the normal print dialog.
 
 To build it yourself instead: put the two values in `web/.env.local` (see `web/.env.example`), run
 `npm run web:build`, and upload the `dist/web` folder to any static host.
@@ -84,9 +91,11 @@ login is what protects it: use a strong owner password.
 ## Good to know
 
 - **Free plan pausing.** Supabase pauses free projects that see too little activity for about a week.
-  A hotel issuing bills most days keeps it awake. If it does pause, the app shows "Waiting for
-  internet / Supabase is busy or paused" and keeps the bills. Restore the project from the Supabase
-  dashboard, and the waiting bills go up on their own.
+  Two things keep it awake: the hotel PC checks in at least every 12 hours while it is on, and the
+  website's daily cron job checks in even when the PC is off. Supabase does not promise that this is
+  always enough; only the Pro plan is never paused. If it does pause, the app shows "Supabase is busy
+  or paused" and keeps the bills. Click **Resume project** in the Supabase dashboard (possible for up
+  to a year) and the waiting bills go up on their own.
 - **Day totals online** count bills and money **paid at checkout**. Advances are taken before the
   bill, so for the full day's collections by cash/UPI/card use **Bills → Day summary** on the hotel PC.
 - **If the status says "Needs attention":** the message says what to fix (wrong password, account

@@ -130,7 +130,9 @@ CLAUDE.md asks for a fully offline app with no database. On 2026-12-05 the user 
 - **Credentials.** Supabase email and password for a dedicated `sync` account, stored encrypted with Electron `safeStorage` (Windows DPAPI). `Connect` checks the sign-in, the account's role and the table before saving anything.
 - **Access rules (RLS).** An `app_users` table maps accounts to `sync` (may insert or update bills) or `viewer` (read only). Signed-in accounts that are not listed see nothing. There is no delete policy. Sign-ups are turned off in the dashboard. The SQL was checked against real Postgres (PGlite) with 15 RLS cases: viewer cannot write, stranger sees nothing, delete removes nothing, phone rejected, upsert works.
 - **Viewer.** `web/` is a static Vite + React site using `supabase-js`. It reuses `BillSheet` and the app's styles, so an online bill looks exactly like the printed one, marked DUPLICATE. `vercel.json` builds it and adds a strict CSP. The publishable key in the site is public by design.
-- **Limits.** The online day totals cover money paid at checkout, not advances, and say so. Supabase free projects pause after a quiet week; bills then wait on the PC until the project is restored.
+- **Limits.** The online day totals cover money paid at checkout, not advances, and say so.
+- **Keeping the free project awake.** Supabase pauses free projects after a quiet week. The desktop does one read when nothing has been sent for 12 hours (`HEARTBEAT_MS`). A daily Vercel Cron job (`api/keepalive.ts`) calls `public.keepalive()`, which returns `now()`, may be called by `anon`, and reads no table, so the project stays active while the hotel PC is off. This lowers the risk; only the Pro plan removes it.
+- **Bill PDFs on any device.** The viewer's **Download PDF** clones the bill into an off-screen 210 mm frame (phones reflow the on-screen sheet), renders it with `html2canvas-pro`, a fork that understands the modern CSS colour syntax the styles use, and writes A4 pages with `jsPDF`. Both load only on click. Online copies carry no DUPLICATE mark, at the owner's request; desktop reprints still do, as CLAUDE.md requires.
 
 ## Printing
 
