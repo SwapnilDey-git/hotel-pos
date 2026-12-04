@@ -23,6 +23,11 @@ import type { Fs } from '../store/fsx';
 export const CONFIG_FILE = 'cloud.json';
 export const STATE_FILE = 'cloud-synced.json';
 const BATCH = 100;
+/**
+ * Supabase pauses free projects that see too little database activity in a week. When no bill
+ * has gone up for this long, one tiny read keeps the project awake (see docs/online-copy.md).
+ */
+export const HEARTBEAT_MS = 12 * 3600_000;
 
 export interface Secrets {
   available(): boolean;
@@ -91,6 +96,8 @@ export class CloudSync {
   private config: ConfigFile | null = null;
   private sync: StateFile = { version: 1, url: '', synced: {}, lastSyncedAt: '' };
   private token: { value: string; expiresAt: number } | null = null;
+  /** When Supabase last answered us (ms), for the heartbeat. */
+  private lastContact = 0;
   private current: CloudStatus = OFF;
   private running: Promise<CloudStatus> | null = null;
   private again = false;
@@ -235,9 +242,21 @@ export class CloudSync {
     const config = this.config;
     if (!config) return this.set(OFF);
     const pending = rowsToSync(this.o.getData(), this.sync.synced);
-    if (pending.length === 0) return this.set({ state: 'synced', pending: 0, message: '' });
-    this.set({ state: 'syncing', pending: pending.length, message: '' });
+    const quiet = this.now.getTime() - this.lastContact >= HEARTBEAT_MS;
+    if (pending.length === 0 && !quiet)
+      return this.set({ state: 'synced', pending: 0, message: '' });
+    if (pending.length > 0) this.set({ state: 'syncing', pending: pending.length, message: '' });
     try {
+      if (pending.length === 0) {
+        await this.withSession(config, (token) =>
+          this.request(config.url, config.publishableKey, token, {
+            method: 'GET',
+            path: '/rest/v1/bills?select=bill_no&limit=1',
+          }),
+        );
+        this.lastContact = this.now.getTime();
+        return this.set({ state: 'synced', pending: 0, message: '' });
+      }
       for (let i = 0; i < pending.length; i += BATCH) {
         const batch = pending.slice(i, i + BATCH);
         await this.upsert(
@@ -248,6 +267,7 @@ export class CloudSync {
         this.sync.lastSyncedAt = localStamp(this.now);
         await this.writeJson(STATE_FILE, this.sync);
       }
+      this.lastContact = this.now.getTime();
       return this.set({
         state: 'synced',
         pending: this.pendingCount(),
@@ -266,23 +286,29 @@ export class CloudSync {
   }
 
   private async upsert(config: ConfigFile, rows: CloudBillRow[]): Promise<void> {
-    const send = async (): Promise<void> => {
-      const token = await this.accessToken(config);
-      await this.request(config.url, config.publishableKey, token, {
+    await this.withSession(config, (token) =>
+      this.request(config.url, config.publishableKey, token, {
         method: 'POST',
         path: '/rest/v1/bills?on_conflict=bill_no',
         body: JSON.stringify(rows),
         prefer: 'resolution=merge-duplicates,return=minimal',
-      });
-    };
+      }),
+    );
+  }
+
+  /** Run a request with a session; if the session expired or was revoked, sign in again once. */
+  private async withSession<T>(
+    config: ConfigFile,
+    send: (token: string) => Promise<T>,
+  ): Promise<T> {
     try {
-      await send();
+      return await send(await this.accessToken(config));
     } catch (e) {
-      // An expired or revoked session: sign in again once.
       if (e instanceof SyncError && e.status === 401) {
         this.token = null;
-        await send();
-      } else throw e;
+        return send(await this.accessToken(config));
+      }
+      throw e;
     }
   }
 

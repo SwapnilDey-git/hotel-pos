@@ -140,6 +140,7 @@ function fakeSupabase() {
     role: 'sync' as string | null,
     expireNext: false,
     posts: 0,
+    reads: 0,
     logins: 0,
     noTable: false,
   };
@@ -167,7 +168,10 @@ function fakeSupabase() {
       return reply(200, server.role ? [{ role: server.role }] : []);
     if (u.pathname === '/rest/v1/bills') {
       if (server.noTable) return reply(404, { code: 'PGRST205', message: 'no table' });
-      if (init.method === 'GET') return reply(200, []);
+      if (init.method === 'GET') {
+        server.reads++;
+        return reply(200, []);
+      }
       expect(init.headers.Prefer).toContain('resolution=merge-duplicates');
       expect(u.searchParams.get('on_conflict')).toBe('bill_no');
       server.posts++;
@@ -197,11 +201,13 @@ describe('copying bills to Supabase', () => {
   let dir: string;
   let data: AppData;
   let statuses: CloudStatus[];
+  let clock: Date;
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'kinley-cloud-'));
     data = billedData();
     statuses = [];
+    clock = new Date('2026-12-04T13:00:00');
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
@@ -215,7 +221,7 @@ describe('copying bills to Supabase', () => {
       secrets: { ...secrets, ...over },
       getData: () => data,
       onStatus: (s) => statuses.push(s),
-      now: () => new Date('2026-12-04T13:00:00'),
+      now: () => clock,
       debounceMs: 5,
     });
 
@@ -283,6 +289,31 @@ describe('copying bills to Supabase', () => {
     expect((await sync.syncNow()).state).toBe('waiting');
     server.busy = false;
     expect((await sync.syncNow()).state).toBe('synced');
+  });
+
+  it('checks in twice a day when there is nothing to send, so Supabase does not pause', async () => {
+    const { server, fetch } = fakeSupabase();
+    const sync = make(fetch);
+    await sync.open();
+    await sync.connect(input);
+    await sync.syncNow();
+    const reads = server.reads;
+    await sync.syncNow();
+    expect(server.reads).toBe(reads);
+
+    clock = new Date('2026-12-05T02:00:00');
+    expect((await sync.syncNow()).state).toBe('synced');
+    expect(server.reads).toBe(reads + 1);
+    await sync.syncNow();
+    expect(server.reads).toBe(reads + 1);
+
+    clock = new Date('2026-12-05T15:00:00');
+    server.offline = true;
+    expect((await sync.syncNow()).state).toBe('waiting');
+    server.offline = false;
+    server.expireNext = true;
+    expect((await sync.syncNow()).state).toBe('synced');
+    expect(server.reads).toBe(reads + 2);
   });
 
   it('signs in again when the session expires', async () => {
