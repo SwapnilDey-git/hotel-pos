@@ -144,15 +144,17 @@ Don't edit the Bills, Payments or Orders sheets by hand. Use **Cancel bill** for
 
 ---
 
-## See bills online (optional)
+## Bill from the website too (optional)
 
-**Settings → Online copy of bills** copies every bill to your own free Supabase project. A small website then lets the owner sign in and see, search and print bills from anywhere.
+**Settings → Share with the website** links this PC to your own free Supabase project. The website then runs the same billing app: check-in, food, checkout, restaurant bills and settings, from any phone or computer. Both sides share one set of data.
 
-- Billing still works with no internet. Bills wait on the PC and go up when the connection is back.
-- Only bills are sent. Guest phone numbers, ID numbers and payment notes stay on the hotel PC.
-- Nothing online can change the bills on the hotel PC.
+- The PC keeps working with no internet. Its changes are sent when the connection is back, and the website's changes arrive within half a minute.
+- Bills made on the PC are numbered KH-0001…, bills made on the website KHW-0001…, so a number is never used twice.
+- If both sides change the same thing at the same moment (for example, both check a guest into room 101), the change that reached the website first is kept and the other side is told.
+- Guest ID numbers stay on the hotel PC. Phone numbers are shared, because they print on the bill.
+- On the website, any bill can be printed or downloaded as a PDF. Website copies have no DUPLICATE mark.
 
-The one-time setup (Supabase project, two accounts, the website) is in **[docs/online-copy.md](docs/online-copy.md)**.
+The one-time setup (Supabase project, accounts, the website) is in **[docs/online-copy.md](docs/online-copy.md)**.
 
 ---
 

@@ -1,16 +1,19 @@
-# Online copy of bills (Supabase + a small website)
+# Billing on the website as well (Supabase + a website)
 
-The billing app keeps working exactly as before, offline, with the Excel file on the hotel PC as the
-main copy. If you switch this on, every bill is **also** copied to your own free Supabase project,
-and a small website lets the owner see and print bills from a phone or another computer.
+The billing app on the hotel PC keeps working exactly as before, offline, saving to the Excel file.
+If you switch sharing on, the PC and a website share **one set of data** through your own free
+Supabase project. Staff can then check guests in, add food, check out and print bills from either.
 
-- **One way only.** The hotel PC sends bills up. Nothing online can change, add or delete bills on
-  the hotel PC.
-- **Bills only.** Rooms, guests still staying, food orders and advances are not uploaded. Bills are,
-  including cancelled ones (marked cancelled).
-- **Private details stay at the hotel.** Guest phone numbers, ID-proof numbers and payment notes are
-  never sent. The database refuses any bill carrying a phone number.
-- **No internet? No problem.** Bills wait on the PC and are copied when the connection is back.
+- **Both ways.** A bill made on the website shows up on the PC (and in its Excel file), and the
+  other way round. The PC picks up website changes every half minute while it is on.
+- **The PC never waits for the internet.** Its changes queue up and are sent when the connection is
+  back. The website needs the internet to make changes.
+- **Bill numbers never clash.** PC bills are KH-0001, KH-0002…; website bills are KHW-0001…
+- **When both sides change the same thing at once**, whichever reached the website first wins; the
+  other side shows "… was not kept" with the reason, and the person enters it again if needed.
+- **ID numbers stay at the hotel.** Guest ID-proof numbers are never sent (the database refuses
+  them). Phone numbers are shared, since they print on the bill.
+- **Nothing is ever deleted online.** Every change is kept in order in the `ops` table.
 
 Setting it up takes about 20 minutes, once.
 
@@ -28,7 +31,8 @@ Setting it up takes about 20 minutes, once.
 1. In the project, open **SQL Editor → New query**.
 2. Paste everything from `supabase/migrations/20261205000000_bills.sql` and click **Run**.
 3. New query again: paste `supabase/migrations/20261205010000_keepalive.sql` and click **Run**.
-   Both are safe to run again.
+4. New query again: paste `supabase/migrations/20261206000000_shared_ops.sql` and click **Run**.
+   All three are safe to run again.
 
 ## 3. Close sign-ups and make two accounts
 
@@ -43,24 +47,30 @@ Setting it up takes about 20 minutes, once.
    ```sql
    insert into public.app_users (user_id, role) values
      ('FRONT-DESK-UID-HERE', 'sync'),
-     ('OWNER-UID-HERE', 'viewer');
+     ('OWNER-UID-HERE', 'staff');
    ```
 
-   Anyone else who should see bills gets their own user and a `viewer` row. To remove someone,
-   delete their user.
+   Roles: `sync` is the hotel PC, `staff` may bill on the website, `viewer` may only look. Anyone
+   else gets their own user and a row. To remove someone, delete their user.
 
 ## 4. Connect the hotel PC
 
 1. In Supabase, open **Project Settings → API Keys** and copy the **Project URL** and the
    **publishable key** (`sb_publishable_…`; older projects call it the `anon` key). Both are safe
    to share: the database rules decide what each signed-in account may do.
-2. In the billing app: **Settings → Online copy of bills**. Fill in the Project URL, the publishable
+2. In the billing app: **Settings → Share with the website**. Fill in the Project URL, the publishable
    key, and the **front-desk** email and password, then click **Connect**.
-3. The status should change to **Up to date** within a minute. Every existing bill is copied the
-   first time.
+3. The status should change to **Up to date**. The first PC to connect becomes the starting point:
+   its rooms, prices, guests and bills go online. If the website already has data (it was started
+   there, or this is a new PC), the PC takes the online data instead, after saving a copy of its
+   own file in the backups folder as `kinley-data-before-sharing-<date>.xlsx`.
 
-The password is stored encrypted on that Windows account (Windows DPAPI). **Turn off** stops copying.
-Bills already online stay there.
+The password is stored encrypted on that Windows account (Windows DPAPI). **Turn off** stops
+sharing; the PC keeps its data, and anything not yet sent stays only on the PC.
+
+While sharing is on, the app is the place to make changes. Prices, room rates and hotel details
+edited in the Excel file are still picked up (and shared). Edits to guests, food, payments or bills
+made in Excel are not used, and the app says so.
 
 ## 5. Put the website online (free)
 
@@ -77,8 +87,9 @@ works. Vercel is set up already (`vercel.json`):
    `/api/keepalive` once a day (08:00 IST). It runs one tiny query (`keepalive()`, which reads no
    data), so Supabase sees activity even when the hotel PC is off.
 
-On any bill, **Download PDF** saves an A4 PDF straight to the phone or computer, and **Print** opens
-the normal print dialog.
+Sign in with a `staff` account to bill. On any bill, **Download PDF** saves an A4 PDF straight to
+the phone or computer, and **Print** opens the normal print dialog. If nobody has connected the
+hotel PC yet, the website offers to **start fresh** (you set prices first).
 
 To build it yourself instead: put the two values in `web/.env.local` (see `web/.env.example`), run
 `npm run web:build`, and upload the `dist/web` folder to any static host.
@@ -96,11 +107,11 @@ login is what protects it: use a strong owner password.
   always enough; only the Pro plan is never paused. If it does pause, the app shows "Supabase is busy
   or paused" and keeps the bills. Click **Resume project** in the Supabase dashboard (possible for up
   to a year) and the waiting bills go up on their own.
-- **Day totals online** count bills and money **paid at checkout**. Advances are taken before the
-  bill, so for the full day's collections by cash/UPI/card use **Bills → Day summary** on the hotel PC.
 - **If the status says "Needs attention":** the message says what to fix (wrong password, account
   not in `app_users`, table missing). After fixing it, click **Turn off**, then connect again.
-- **Moving to a new PC:** connect again on the new PC. Bills already online are not duplicated:
-  each bill number is stored once.
+- **Moving to a new PC:** connect on the new PC; it takes the shared data from the website.
+- **Updating from the earlier one-way copy:** after installing this version, connect again in
+  Settings (the app asks for it). Run `20261206000000_shared_ops.sql` first; it also turns existing
+  `viewer` accounts into `staff`.
 - **Testing without Supabase:** `supabase start` (Supabase CLI) runs a local copy at
   `http://127.0.0.1:54321`. The app accepts that address too.
