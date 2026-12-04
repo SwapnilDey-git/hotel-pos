@@ -1,0 +1,224 @@
+/* The printed bill. On screen it is shown as a sheet of paper; in print only the sheet is output. */
+.bill {
+  width: 210mm;
+  min-height: 297mm;
+  padding: 14mm;
+  background: #fff;
+  color: #000;
+  font-family: var(--font);
+  font-size: 11pt;
+  line-height: 1.4;
+  position: relative;
+  box-shadow: var(--shadow-panel);
+  border: 1px solid var(--border);
+}
+.bill-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10mm;
+  padding-bottom: 5mm;
+  border-bottom: 2px solid #000;
+}
+.bill-hotel h1 {
+  font-size: 20pt;
+  letter-spacing: 0.01em;
+}
+.bill-hotel p {
+  font-size: 9.5pt;
+  max-width: 95mm;
+}
+.bill-no {
+  text-align: right;
+}
+.bill-no .kind {
+  font-size: 9pt;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+}
+.bill-no .number {
+  font-size: 18pt;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.bill-guest {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5mm 10mm;
+  padding: 5mm 0;
+  border-bottom: 1px solid #000;
+}
+.bill-guest div {
+  display: flex;
+  gap: 3mm;
+}
+.bill-guest dt {
+  min-width: 26mm;
+  color: #444;
+}
+.bill-guest dd {
+  margin: 0;
+  font-weight: 600;
+}
+.bill h2 {
+  font-size: 10pt;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin: 5mm 0 2mm;
+}
+.bill table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.bill th {
+  text-align: left;
+  font-size: 9pt;
+  font-weight: 700;
+  border-bottom: 1px solid #000;
+  padding: 1.5mm 2mm;
+}
+.bill td {
+  padding: 1.5mm 2mm;
+  border-bottom: 0.5px solid #bbb;
+  vertical-align: top;
+}
+.bill .r {
+  text-align: right;
+}
+.bill tr {
+  break-inside: avoid;
+}
+.bill-totals {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 5mm;
+  break-inside: avoid;
+}
+.bill-totals dl {
+  display: grid;
+  grid-template-columns: auto 34mm;
+  gap: 1.2mm 8mm;
+  margin: 0;
+  min-width: 90mm;
+  font-variant-numeric: tabular-nums;
+}
+.bill-totals dd {
+  margin: 0;
+  text-align: right;
+}
+.bill-totals .total {
+  font-weight: 700;
+  font-size: 13pt;
+  border-top: 1px solid #000;
+  padding-top: 1.5mm;
+}
+.bill-totals .balance {
+  font-weight: 700;
+  font-size: 13pt;
+  border-top: 2px solid #000;
+  padding-top: 1.5mm;
+}
+.bill-note {
+  margin-top: 4mm;
+  font-size: 9.5pt;
+}
+.bill-foot {
+  margin-top: 12mm;
+  text-align: center;
+  break-inside: avoid;
+}
+.bill-foot b {
+  display: block;
+  font-size: 13pt;
+}
+.bill-foot span {
+  font-size: 9pt;
+  color: #444;
+}
+.bill-mark {
+  position: absolute;
+  top: 70mm;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 64pt;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  transform: rotate(-18deg);
+  color: rgb(0 0 0 / 9%);
+  pointer-events: none;
+}
+.bill-mark.cancelled {
+  color: rgb(180 35 24 / 22%);
+}
+.bill-banner {
+  margin-top: 3mm;
+  padding: 2mm 3mm;
+  border: 1px solid #000;
+  font-weight: 700;
+  font-size: 10pt;
+}
+
+@media screen and (max-width: 900px) {
+  .bill {
+    width: 100%;
+    min-height: 0;
+    padding: 20px;
+  }
+  .bill-guest {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Page margins live inside the sheet (padding), so nothing outside the white sheet is ever printed. */
+@page {
+  size: A4;
+  margin: 0;
+}
+@media print {
+  html,
+  body,
+  #root,
+  .shell,
+  .main,
+  .bill-stage {
+    display: block;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    background: #fff;
+  }
+  .no-print,
+  .toast,
+  .skip-link {
+    display: none !important;
+  }
+  .bill-stage,
+  .bill-scale {
+    zoom: 1 !important;
+  }
+  .bill {
+    width: auto;
+    min-height: 0;
+    padding: 10mm 14mm;
+    box-shadow: none;
+    border: 0;
+  }
+  .bill td {
+    padding: 1.2mm 2mm;
+  }
+  .bill-foot {
+    margin-top: 6mm;
+  }
+  .bill-guest {
+    padding: 3.5mm 0;
+  }
+  .bill h2 {
+    margin: 4mm 0 1.5mm;
+  }
+  .bill-mark {
+    position: fixed;
+    top: 100mm;
+  }
+}
