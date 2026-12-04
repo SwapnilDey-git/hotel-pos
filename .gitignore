@@ -6,3 +6,7 @@ coverage/
 .DS_Store
 *.log
 .impeccable/review/
+.env
+.env.local
+.env.*.local
+.vercel/
