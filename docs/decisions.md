@@ -112,12 +112,25 @@ Other rules:
 - On reading, columns are found **by header name, not position**. If the owner reorders columns or adds their own, nothing breaks.
 - A missing required sheet or a corrupt file stops loading with a plain message, and the file is not overwritten.
 
-## Offline, and nothing leaves the machine
+## Offline, and nothing leaves the machine (except the optional online copy)
 
 - `session.webRequest` blocks every request that is not `file:`, `data:` or `devtools:`. In dev it also allows the Vite dev server.
 - New windows are denied, and so are all permission requests.
 - A Content-Security-Policy is injected at build time: `default-src 'self'`, no remote scripts, fonts or connections.
 - There is no telemetry, no crash reporter and no auto-updater. `electron-builder` has `publish: null`, so no update metadata is generated.
+
+## Online copy of bills (added 2026-12-05, at the owner's request)
+
+CLAUDE.md asks for a fully offline app with no database. On 2026-12-05 the user asked to see bills on a website, with a free Supabase project. We kept the offline app as it is and added a one-way, opt-in mirror, rather than moving the POS to the web:
+
+- **Why not a full web app?** It would stop billing whenever the hotel's internet drops, need a login at the front desk, and replace the Excel file, journal and backups that CLAUDE.md treats as the core safety features. The owner chose the mirror.
+- **One way, opt-in.** Off until connected in Settings. The **main process** uploads with plain `fetch` to PostgREST, so there is no new runtime dependency. The renderer stays fully locked down by the same `webRequest` rules and CSP as before.
+- **What is sent.** `toCloudRow` in `src/shared/cloud.ts` sends issued and cancelled bills. It blanks the guest phone, includes advance lines without notes, and never sends the ID-proof number (bills never held one). Unit tests and a `check` constraint in the database both enforce "no phone".
+- **Idempotent.** Each bill's row is fingerprinted. `cloud-synced.json` remembers what was sent, so only new or changed bills go up (for example a cancellation). The upsert is keyed on `bill_no`. Uploads run 2 s after a change and every 2 minutes, one at a time, in batches of 100. Network errors, 5xx and 429 mean "waiting" and retry later; other errors mean "needs attention", with a plain message.
+- **Credentials.** Supabase email and password for a dedicated `sync` account, stored encrypted with Electron `safeStorage` (Windows DPAPI). `Connect` checks the sign-in, the account's role and the table before saving anything.
+- **Access rules (RLS).** An `app_users` table maps accounts to `sync` (may insert or update bills) or `viewer` (read only). Signed-in accounts that are not listed see nothing. There is no delete policy. Sign-ups are turned off in the dashboard. The SQL was checked against real Postgres (PGlite) with 15 RLS cases: viewer cannot write, stranger sees nothing, delete removes nothing, phone rejected, upsert works.
+- **Viewer.** `web/` is a static Vite + React site using `supabase-js`. It reuses `BillSheet` and the app's styles, so an online bill looks exactly like the printed one, marked DUPLICATE. `vercel.json` builds it and adds a strict CSP. The publishable key in the site is public by design.
+- **Limits.** The online day totals cover money paid at checkout, not advances, and say so. Supabase free projects pause after a quiet week; bills then wait on the PC until the project is restored.
 
 ## Printing
 

@@ -9,7 +9,9 @@ Billing for Kinley Homestay, Darjeeling. It works fully offline on a Windows 11 
 - checkout with a printed A4 bill
 - bill history
 
-There is no internet, no login and no database. Everything is kept in one Excel file that you can open yourself.
+It needs no internet, no login and no database. Everything is kept in one Excel file that you can open yourself.
+
+Optionally, bills can also be copied to your own free Supabase project, so the owner can see them on a phone. See [See bills online](#see-bills-online-optional).
 
 See a sample printed bill: [docs/sample-bill.pdf](docs/sample-bill.pdf).
 
@@ -33,7 +35,7 @@ Steps for the installer:
 4. Open **Kinley Billing** from the desktop.
 5. On first start, the app asks for the room rate for each room type and the price of each menu item. Fill them in and click **Save and start**. You can also click **Do this later** and set them in **Settings**.
 
-The app never connects to the internet, never updates itself, and sends nothing anywhere.
+The app never updates itself and sends nothing anywhere, unless you switch on the online copy of bills (below). Even then it sends only bills, without guest phone or ID numbers.
 
 ### Printing
 
@@ -142,6 +144,18 @@ Don't edit the Bills, Payments or Orders sheets by hand. Use **Cancel bill** for
 
 ---
 
+## See bills online (optional)
+
+**Settings → Online copy of bills** copies every bill to your own free Supabase project. A small website then lets the owner sign in and see, search and print bills from anywhere.
+
+- Billing still works with no internet. Bills wait on the PC and go up when the connection is back.
+- Only bills are sent. Guest phone numbers, ID numbers and payment notes stay on the hotel PC.
+- Nothing online can change the bills on the hotel PC.
+
+The one-time setup (Supabase project, two accounts, the website) is in **[docs/online-copy.md](docs/online-copy.md)**.
+
+---
+
 ## For developers
 
 Requires Node ≥ 20.12.
@@ -153,8 +167,11 @@ npm run check        # typecheck + eslint/prettier (zero warnings) + tests with 
 npm run sample-bill  # re-render docs/sample-bill.pdf from fixed sample data
 npm run dist:win     # release/: NSIS installer, portable exe, x64 zip
 npm run dist:dir     # release/win-unpacked only (quickest way to try a Windows build)
+npm run web:dev      # the online bill viewer on http://localhost:5180 (needs web/.env.local)
+npm run web:build    # static site into dist/web (Vercel uses vercel.json)
 ```
 
+- The online copy: `src/shared/cloud.ts` (what is sent), `src/main/cloud/sync.ts` (uploads), `supabase/migrations/` (tables and access rules), `web/` (viewer).
 - Set `KINLEY_DATA_DIR=/some/folder` to point the app at a different data folder, for example while testing.
 - Building the Windows targets on macOS works without Wine. Exactly what it can and cannot do is in [docs/decisions.md](docs/decisions.md#cross-building-for-windows-from-macos).
 - Design direction: [docs/DESIGN.md](docs/DESIGN.md). Product context: [PRODUCT.md](PRODUCT.md). Architecture and trade-offs: [docs/decisions.md](docs/decisions.md).
