@@ -2,31 +2,45 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
 import type { DispatchResult } from '@shared/api';
+import type { CloudConnectInput } from '@shared/cloud';
 import { localDate } from '@shared/dates';
 import type { Op } from '@shared/ops';
+import type { CloudSync } from './cloud/sync';
 import type { Store } from './store/repository';
 
 interface Deps {
   store: Store;
+  cloud: CloudSync;
   getWindow: () => BrowserWindow | null;
   samplePdfPath: string;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-export function registerIpc({ store, getWindow, samplePdfPath }: Deps): void {
+export function registerIpc({ store, cloud, getWindow, samplePdfPath }: Deps): void {
   ipcMain.handle('data:load', () => store.snapshot());
 
   ipcMain.handle('data:dispatch', async (_e, op: Op): Promise<DispatchResult> => {
     try {
-      return { ok: true, snapshot: await store.dispatch(op) };
+      const snapshot = await store.dispatch(op);
+      cloud.kick();
+      return { ok: true, snapshot };
     } catch (e) {
       return { ok: false, error: message(e) };
     }
   });
 
   ipcMain.handle('save:retry', (_e, force: boolean) => store.retry(Boolean(force)));
-  ipcMain.handle('data:reload', () => store.reload());
+  ipcMain.handle('data:reload', async () => {
+    const snapshot = await store.reload();
+    cloud.kick();
+    return snapshot;
+  });
+
+  ipcMain.handle('cloud:status', () => cloud.status());
+  ipcMain.handle('cloud:connect', (_e, input: CloudConnectInput) => cloud.connect(input));
+  ipcMain.handle('cloud:disconnect', () => cloud.disconnect());
+  ipcMain.handle('cloud:syncNow', () => cloud.syncNow());
 
   ipcMain.handle('bill:print', async () => {
     const win = getWindow();

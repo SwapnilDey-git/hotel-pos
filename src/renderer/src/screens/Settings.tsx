@@ -6,6 +6,7 @@ import { ROOM_TYPES, type MenuItem, type Room, type RoomType } from '@shared/typ
 import { stamp, useApp } from '../lib/app';
 import { readMoney } from '../lib/forms';
 import { Field, FormError, MoneyInput } from '../components/ui';
+import { CloudSection } from './CloudSection';
 
 function HotelDetails() {
   const { data, run, notify } = useApp();
@@ -475,7 +476,7 @@ export function SettingsScreen() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p className="status-line">Prices, rooms, bill header and your data.</p>
+          <p className="status-line">Prices, rooms, bill header, your data and the online copy.</p>
         </div>
       </div>
       <div className="stack">
@@ -483,6 +484,7 @@ export function SettingsScreen() {
         <MenuSettings />
         <HotelDetails />
         <DataSection />
+        <CloudSection />
       </div>
     </>
   );

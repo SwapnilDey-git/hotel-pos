@@ -1,7 +1,8 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, Menu, session } from 'electron';
+import { app, BrowserWindow, Menu, safeStorage, session } from 'electron';
+import { CloudSync } from './cloud/sync';
 import { registerIpc } from './ipc';
 import { buildSampleData } from './sample';
 import { nodeFs } from './store/fsx';
@@ -16,7 +17,11 @@ function dataDir(): string {
   return process.env.KINLEY_DATA_DIR ?? path.join(app.getPath('documents'), 'KinleyBilling');
 }
 
-/** Fully offline: nothing may leave the machine. Only the bundled app files (and the dev server) load. */
+/**
+ * The window is fully offline: it may load only the bundled app files (and the dev server).
+ * The one exception to "nothing leaves the machine" is the optional online copy of bills, which the
+ * main process uploads (CloudSync) only after the owner connects it in Settings.
+ */
 function lockDownNetwork(): void {
   const allowed = (url: string): boolean =>
     url.startsWith('file:') ||
@@ -88,14 +93,32 @@ async function main(): Promise<void> {
     for (const op of buildSampleData()) await store.dispatch(op);
   }
 
+  const cloud = new CloudSync({
+    dir: store.dir,
+    fs: nodeFs,
+    fetch: (url, init) => fetch(url, init),
+    secrets: {
+      available: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
+      decrypt: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
+    },
+    getData: () => store.snapshot().data,
+    onStatus: (s) => win?.webContents.send('cloud:status', s),
+  });
+  await cloud.open();
+  if (!SAMPLE_PDF) cloud.start();
+
   win = createWindow();
-  registerIpc({ store, getWindow: () => win, samplePdfPath: SAMPLE_PDF });
+  registerIpc({ store, cloud, getWindow: () => win, samplePdfPath: SAMPLE_PDF });
 
   app.on('second-instance', () => {
     if (win?.isMinimized()) win.restore();
     win?.focus();
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => {
+    cloud.stop();
+    app.quit();
+  });
 }
 
 void main();

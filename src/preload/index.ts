@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { KinleyApi, SaveState } from '../shared/api';
+import type { CloudStatus } from '../shared/cloud';
 
 const api: KinleyApi = {
   load: () => ipcRenderer.invoke('data:load'),
@@ -16,6 +17,15 @@ const api: KinleyApi = {
   openDataFolder: () => ipcRenderer.invoke('data:openFolder'),
   backupNow: () => ipcRenderer.invoke('data:backupNow'),
   sampleReady: () => ipcRenderer.send('sample:ready'),
+  cloudStatus: () => ipcRenderer.invoke('cloud:status'),
+  cloudConnect: (input) => ipcRenderer.invoke('cloud:connect', input),
+  cloudDisconnect: () => ipcRenderer.invoke('cloud:disconnect'),
+  cloudSyncNow: () => ipcRenderer.invoke('cloud:syncNow'),
+  onCloudStatus: (cb) => {
+    const listener = (_e: IpcRendererEvent, s: CloudStatus): void => cb(s);
+    ipcRenderer.on('cloud:status', listener);
+    return () => ipcRenderer.removeListener('cloud:status', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('kinley', api);

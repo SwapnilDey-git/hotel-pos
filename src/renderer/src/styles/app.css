@@ -377,6 +377,9 @@ input[type='tel'],
 input[type='date'],
 input[type='number'],
 input[type='search'],
+input[type='url'],
+input[type='email'],
+input[type='password'],
 select,
 textarea {
   width: 100%;
@@ -878,6 +881,19 @@ table.list tr.cancelled td {
 .tag.due {
   background: var(--due-soft);
   color: var(--due);
+}
+.tag.ok {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.panel > .section-title:first-child {
+  margin-top: 0;
+}
+.panel > .section-title h2 {
+  margin: 0;
+}
+.panel .kv {
+  margin: var(--s4) 0;
 }
 
 .summary-grid {

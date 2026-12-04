@@ -8,7 +8,7 @@ export default defineConfig({
     environment: 'node',
     coverage: {
       provider: 'v8',
-      include: ['src/shared/**', 'src/main/store/**'],
+      include: ['src/shared/**', 'src/main/store/**', 'src/main/cloud/**'],
       thresholds: { lines: 80, functions: 80, branches: 75, statements: 80 },
     },
   },

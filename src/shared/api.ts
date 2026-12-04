@@ -1,3 +1,4 @@
+import type { CloudConnectInput, CloudStatus } from './cloud';
 import type { Op } from './ops';
 import type { AppData } from './types';
 
@@ -35,4 +36,10 @@ export interface KinleyApi {
   openDataFolder(): Promise<void>;
   backupNow(): Promise<{ ok: boolean; path?: string; error?: string }>;
   sampleReady(): void;
+  /** Online copy of bills (Supabase). Off until the owner connects it in Settings. */
+  cloudStatus(): Promise<CloudStatus>;
+  cloudConnect(input: CloudConnectInput): Promise<{ ok: true } | { ok: false; error: string }>;
+  cloudDisconnect(): Promise<CloudStatus>;
+  cloudSyncNow(): Promise<CloudStatus>;
+  onCloudStatus(cb: (s: CloudStatus) => void): () => void;
 }
