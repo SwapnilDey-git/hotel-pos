@@ -56,3 +56,29 @@ a.brand {
     display: none;
   }
 }
+
+/* Off-screen A4 copy used to make the downloadable PDF (same on every device). */
+.pdf-render {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 210mm;
+  background: #fff;
+  pointer-events: none;
+}
+.pdf-render .bill {
+  width: 210mm !important;
+  min-height: 297mm !important;
+  padding: 14mm !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.pdf-render .bill-guest {
+  grid-template-columns: 1fr 1fr !important;
+}
+
+.bill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}

@@ -1,11 +1,19 @@
-import { useDeferredValue, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowLeft, LogOut, Printer, RefreshCw, Search } from 'lucide-react';
+import {
+  useDeferredValue,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import { ArrowLeft, Download, LogOut, Printer, RefreshCw, Search } from 'lucide-react';
 import { cloudDaySummary, fromCloudRow, type CloudBillRow, type CloudListRow } from '@shared/cloud';
 import { formatDate, formatStamp, localDate } from '@shared/dates';
 import { formatINR } from '@shared/money';
 import { PAYMENT_MODE_LABEL, PAYMENT_MODES, type PaymentMode } from '@shared/types';
 import { BillSheet } from '../../src/renderer/src/components/BillSheet';
 import { fetchBill, fetchBills, fetchLastCopy } from './data';
+import { downloadBillPdf } from './pdf';
 import { supabase } from './supabase';
 
 const PAGE = 100;
@@ -383,6 +391,8 @@ export function BillsPage() {
 export function BillPage({ billNo }: { billNo: string }) {
   const [row, setRow] = useState<CloudBillRow | null | undefined>(undefined);
   const [error, setError] = useState('');
+  const [pdfState, setPdfState] = useState<'idle' | 'making' | string>('idle');
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -428,6 +438,17 @@ export function BillPage({ billNo }: { billNo: string }) {
     );
 
   const { bill, settings, earlier } = fromCloudRow(row);
+  const download = async () => {
+    const sheet = sheetRef.current?.querySelector<HTMLElement>('.bill');
+    if (!sheet) return;
+    setPdfState('making');
+    try {
+      await downloadBillPdf(sheet, `${bill.number}.pdf`);
+      setPdfState('idle');
+    } catch (e) {
+      setPdfState(`The PDF could not be made: ${errText(e)}. Use Print instead.`);
+    }
+  };
   return (
     <>
       <div className="page-head no-print">
@@ -442,18 +463,32 @@ export function BillPage({ billNo }: { billNo: string }) {
             {inr(bill.totalPaise)}
           </p>
         </div>
-        <div className="actions">
-          <button type="button" className="btn primary" onClick={() => window.print()}>
-            <Printer size={20} aria-hidden="true" /> Print or save PDF
+        <div className="bill-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={pdfState === 'making'}
+            onClick={() => void download()}
+          >
+            <Download size={20} aria-hidden="true" />{' '}
+            {pdfState === 'making' ? 'Making PDF…' : 'Download PDF'}
+          </button>
+          <button type="button" className="btn" onClick={() => window.print()}>
+            <Printer size={20} aria-hidden="true" /> Print
           </button>
         </div>
       </div>
+      {pdfState !== 'idle' && pdfState !== 'making' && (
+        <p className="form-error no-print" role="alert">
+          {pdfState}
+        </p>
+      )}
       <p className="muted small no-print">
         The guest&rsquo;s phone number is kept only on the hotel PC, so it shows as &ldquo;—&rdquo;
-        here. Prints are marked DUPLICATE.
+        here.
       </p>
-      <div className="bill-stage">
-        <BillSheet bill={bill} settings={settings} earlier={earlier} duplicate />
+      <div className="bill-stage" ref={sheetRef}>
+        <BillSheet bill={bill} settings={settings} earlier={earlier} />
       </div>
     </>
   );
