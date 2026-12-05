@@ -27,7 +27,6 @@ function SignedIn({ session }: { session: Session }) {
   const [web, setWeb] = useState<WebData | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const client = supabase;
@@ -42,6 +41,9 @@ function SignedIn({ session }: { session: Session }) {
         if (!known) return;
         const w = await connectWebData(client, session);
         window.kinley = w.api;
+        // Nothing online yet: start here, so the app opens on the first-run price setup.
+        // (A hotel PC that connects later takes this data, after backing up its own file.)
+        if (w.empty() && known !== 'viewer') await w.startFresh();
         setWeb(w);
         setReady(!w.empty());
       } catch (e) {
@@ -85,35 +87,13 @@ function SignedIn({ session }: { session: Session }) {
     return (
       <Message title="Not started yet">
         <p>
-          There is no data online yet. Usually the hotel PC starts it: open the billing app there,
-          go to <b>Settings → Share with the website</b> and connect. Its rooms, prices, guests and
-          bills then appear here.
-        </p>
-        <p>
-          If the hotel PC will not be used, you can start fresh here instead. You will set room and
-          food prices first.
+          There is no data online yet, and this account can only look. Sign in with a staff account
+          to set up the prices and start billing.
         </p>
         <div className="row wrap">
           <button type="button" className="btn" onClick={() => window.location.reload()}>
             Check again
           </button>
-          {role !== 'viewer' && (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                web
-                  .startFresh()
-                  .then(() => setReady(true))
-                  .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              {busy ? 'Starting…' : 'Start fresh on the website'}
-            </button>
-          )}
           <button type="button" className="btn ghost" onClick={signOut}>
             Sign out
           </button>

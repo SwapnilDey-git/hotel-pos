@@ -88,8 +88,8 @@ works. Vercel is set up already (`vercel.json`):
    data), so Supabase sees activity even when the hotel PC is off.
 
 Sign in with a `staff` account to bill. On any bill, **Download PDF** saves an A4 PDF straight to
-the phone or computer, and **Print** opens the normal print dialog. If nobody has connected the
-hotel PC yet, the website offers to **start fresh** (you set prices first).
+the phone or computer, and **Print** opens the normal print dialog. If nothing is online yet, the first
+staff sign-in starts the data on the website and opens the price setup.
 
 To build it yourself instead: put the two values in `web/.env.local` (see `web/.env.example`), run
 `npm run web:build`, and upload the `dist/web` folder to any static host.
